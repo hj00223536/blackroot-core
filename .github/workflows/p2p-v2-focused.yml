@@ -10,7 +10,7 @@ on:
 jobs:
   p2p-v2-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -31,3 +31,12 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_p2p_transport.py' -v
       - name: Test P2P manager integration, resource budgets, and lifecycle
         run: python -m unittest discover -s tests -p 'test_p2p_manager.py' -v
+      - name: Test crash recovery and journal consistency
+        run: >-
+          python -m unittest
+          tests.test_p2p_lifecycle_process_crash
+          tests.test_recovery_journal_process_crash
+          tests.test_reorg_process_crash_recovery
+          tests.test_coordinated_node_state_process_crash
+          tests.test_sqlite_crash_recovery
+          -v
