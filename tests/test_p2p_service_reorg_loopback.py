@@ -9,6 +9,7 @@ from src.blackroot_consensus import block_subsidy, check_proof_of_work, decode_c
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_inventory import decode_inventory, INV_TYPE_BLOCK
 from src.blackroot_p2p_manager import PeerManager
+from src.blackroot_p2p_headers import encode_headers
 from src.blackroot_p2p_service import P2PSyncService
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_utxo_db import UTXOStore
@@ -234,6 +235,50 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.tip(), (2, self.fork_two.header.hash))
         self.assertEqual(self.service.reorg.pool.pending_hashes, ())
         self.assertEqual(self.service.reorg._requested_at, {})
+
+
+    async def test_tcp_rejects_invalid_header_without_mutating_chain_or_utxos(self):
+        original_tip = self.store.tip()
+        original_best_hash = self.chain.best_hash
+        original_nodes = self.chain.nodes
+        with self.store._connection_scope() as db:
+            original_utxos = db.execute(
+                "SELECT txid, output_index, value, script_pubkey, created_height, "
+                "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
+            ).fetchall()
+
+        # Use a structurally valid header with deliberately invalid proof of work.
+        invalid_header = BlockHeader(
+            1, self.chain.best_hash, bytes.fromhex("ab" * 32), 6, BITS, 0
+        )
+        if check_proof_of_work(invalid_header.serialize(), BITS, POW_LIMIT):
+            invalid_header = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 6, BITS, 1
+            )
+        self.assertFalse(
+            check_proof_of_work(invalid_header.serialize(), BITS, POW_LIMIT)
+        )
+
+        remote_peer = self.remote_managers[0].peers[0]
+        await remote_peer.send("headers", encode_headers([invalid_header]))
+
+        async def wait_for_rejection():
+            while self.central.peers and self.central.peers[0].connected:
+                await asyncio.sleep(0.01)
+            while any(peer.connected for peer in self.central.peers):
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_rejection(), timeout=3)
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.store.tip(), original_tip)
+        with self.store._connection_scope() as db:
+            restored_utxos = db.execute(
+                "SELECT txid, output_index, value, script_pubkey, created_height, "
+                "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
+            ).fetchall()
+        self.assertEqual(restored_utxos, original_utxos)
+        self.store.verify_integrity()
 
 
 if __name__ == "__main__":
