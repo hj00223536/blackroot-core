@@ -259,16 +259,20 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             check_proof_of_work(invalid_header.serialize(), BITS, POW_LIMIT)
         )
 
+        target_peer = next(
+            peer for peer, source in self.peer_names.items() if source == "source-a"
+        )
         remote_peer = self.remote_managers[0].peers[0]
         await remote_peer.send("headers", encode_headers([invalid_header]))
 
         async def wait_for_rejection():
-            while self.central.peers and self.central.peers[0].connected:
-                await asyncio.sleep(0.01)
-            while any(peer.connected for peer in self.central.peers):
+            while target_peer.connected:
                 await asyncio.sleep(0.01)
 
         await asyncio.wait_for(wait_for_rejection(), timeout=3)
+        self.assertTrue(
+            next(peer for peer in self.peer_names if peer is not target_peer).connected
+        )
         self.assertEqual(self.chain.best_hash, original_best_hash)
         self.assertEqual(self.chain.nodes, original_nodes)
         self.assertEqual(self.store.tip(), original_tip)
