@@ -61,7 +61,7 @@ class BlackrootNodeRuntime:
         adjusted_time=None,
         require_locked_state: bool = False,
         require_authenticated_bootstrap: bool = False,
-    ) -> None
+    ) -> None:
         if not isinstance(state, PersistentNodeState):
             raise TypeError("state must be a PersistentNodeState")
         if not isinstance(manager, PeerManager):
