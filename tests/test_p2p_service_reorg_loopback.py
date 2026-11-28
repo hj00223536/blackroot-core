@@ -248,16 +248,15 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             ).fetchall()
 
         # Use a structurally valid header with deliberately invalid proof of work.
-        invalid_header = BlockHeader(
-            1, self.chain.best_hash, bytes.fromhex("ab" * 32), 6, BITS, 0
-        )
-        if check_proof_of_work(invalid_header.serialize(), BITS, POW_LIMIT):
-            invalid_header = BlockHeader(
-                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 6, BITS, 1
+        invalid_header = None
+        for nonce in range(100):
+            candidate = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 6, BITS, nonce
             )
-        self.assertFalse(
-            check_proof_of_work(invalid_header.serialize(), BITS, POW_LIMIT)
-        )
+            if not check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                invalid_header = candidate
+                break
+        self.assertIsNotNone(invalid_header)
 
         target_peer = next(
             peer for peer, source in self.peer_names.items() if source == "source-a"
