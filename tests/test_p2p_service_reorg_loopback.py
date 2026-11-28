@@ -62,6 +62,7 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             self.fork_two.header.hash: self.fork_two.serialize(),
         }
         self.served = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
+        self.allow_serve = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
         self.served_blocks = set()
         self.remote_managers = []
 
@@ -73,6 +74,7 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
                     for item in decode_inventory(payload):
                         if item.kind == INV_TYPE_BLOCK and item.item_hash in self.blocks:
                             self.served[source_name].set()
+                            await self.allow_serve[source_name].wait()
                             self.served_blocks.add(item.item_hash)
                             await peer.send("block", self.blocks[item.item_hash])
                 return handler
@@ -141,6 +143,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
         await asyncio.wait_for(wait_for_reassignment(), timeout=3)
+        surviving_source = self.peer_names[surviving_peer]
+        self.allow_serve[surviving_source].set()
 
         async def wait_for_reorg():
             while self.store.tip() != (2, self.fork_two.header.hash):
