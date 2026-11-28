@@ -253,7 +253,7 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         invalid_header = None
         for nonce in range(100):
             candidate = BlockHeader(
-                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 3, BITS, nonce
+                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 5, BITS, nonce
             )
             if not check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
                 invalid_header = candidate
