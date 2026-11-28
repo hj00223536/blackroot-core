@@ -40,6 +40,17 @@ class Version2CodecTests(unittest.TestCase):
         message = Version2Message(NETWORK, GENESIS, version(42))
         self.assertEqual(decode_version2(encode_version2(message)), message)
 
+
+    def test_rejects_truncated_inner_version_payload(self):
+        payload = b"BRP2" + NETWORK + GENESIS + b"\\x00" * 5
+        with self.assertRaisesRegex(ValueError, "truncated version payload"):
+            decode_version2(payload)
+
+    def test_rejects_trailing_bytes_after_inner_version_payload(self):
+        canonical = encode_version2(Version2Message(NETWORK, GENESIS, version(42)))
+        with self.assertRaisesRegex(ValueError, "version payload length mismatch"):
+            decode_version2(canonical + b"\\x00")
+
     def test_rejects_truncated_marker_and_bad_identity_width(self):
         with self.assertRaisesRegex(ValueError, "truncated"):
             decode_version2(b"BRP2" + bytes(63))
