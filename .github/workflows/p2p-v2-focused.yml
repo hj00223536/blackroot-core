@@ -28,4 +28,4 @@ jobs:
       - name: Test validated node configuration binding
         run: python -m unittest discover -s tests -p 'test_node_config.py' -v
       - name: Test P2P manager integration and lifecycle
-        run: python -m unittest discover -s tests -p 'test_p2p_manager.py' -k identity_bound_managers -v
+        run: python -m unittest discover -s tests -p 'test_p2p_manager.py' -k identity_bound -v
