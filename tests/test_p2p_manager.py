@@ -1,8 +1,10 @@
 import asyncio
+import struct
 import unittest
 from unittest.mock import patch
 
-from src.blackroot_p2p_handshake import VersionMessage
+from src.blackroot_p2p import HEADER_SIZE, decode_message, encode_message
+from src.blackroot_p2p_handshake import VersionMessage, encode_version
 from src.blackroot_p2p_manager import PeerManager
 from src.blackroot_p2p_resources import ResourceBudget, reserve_resources
 from src.blackroot_p2p_queue import ReservedMessageQueue
@@ -625,6 +627,46 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
             await server.close()
+
+
+    async def test_identity_bound_manager_rejects_legacy_downgrade_on_loopback(self):
+        dispatched = []
+        manager = PeerManager(
+            magic=MAGIC,
+            local_version=version(),
+            network_id=bytes.fromhex("91" * 32),
+            genesis_hash=bytes.fromhex("92" * 32),
+            handshake_timeout=1,
+            idle_timeout=5,
+            on_message=lambda command, payload: dispatched.append((command, payload)),
+        )
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        reader, writer = await asyncio.open_connection(host, port)
+        try:
+            header = await asyncio.wait_for(reader.readexactly(HEADER_SIZE), timeout=1)
+            payload_length = struct.unpack_from("<I", header, 16)[0]
+            payload = await asyncio.wait_for(reader.readexactly(payload_length), timeout=1)
+            command, _ = decode_message(header + payload, MAGIC)
+            self.assertEqual(command, "version2")
+
+            legacy_frame = encode_message(MAGIC, "version", encode_version(version()))
+            writer.write(legacy_frame)
+            await writer.drain()
+
+            async def wait_rejected():
+                while manager.peer_count:
+                    await asyncio.sleep(0.005)
+
+            await asyncio.wait_for(wait_rejected(), timeout=1)
+            self.assertTrue(
+                any("legacy version-1 handshake is disabled" in str(error)
+                    for error in manager.background_errors)
+            )
+            self.assertEqual(dispatched, [])
+        finally:
+            writer.close()
+            await asyncio.gather(writer.wait_closed(), return_exceptions=True)
+            await manager.close()
 
     async def test_identity_bound_managers_reject_mismatched_network_id(self):
         genesis_hash = bytes.fromhex("33" * 32)
