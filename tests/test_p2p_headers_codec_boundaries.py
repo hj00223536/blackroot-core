@@ -37,17 +37,17 @@ class HeadersCodecBoundaryTests(unittest.TestCase):
     def test_rejects_trailing_bytes(self):
         payload = encode_headers([self.header])
         with self.assertRaisesRegex(ValueError, "trailing"):
-            decode_headers(payload + b"\\x00")
+            decode_headers(payload + b"\x00")
 
     def test_rejects_noncanonical_count(self):
         # One is encoded using the forbidden three-byte CompactSize form.
-        payload = b"\\xfd\\x01\\x00"
+        payload = b"\xfd\x01\x00"
         with self.assertRaisesRegex(ValueError, "non-canonical"):
             decode_headers(payload)
 
     def test_rejects_count_above_protocol_limit_before_entries(self):
         count = MAX_HEADERS_PER_MESSAGE + 1
-        payload = b"\\xfd" + count.to_bytes(2, "little")
+        payload = b"\xfd" + count.to_bytes(2, "little")
         with self.assertRaisesRegex(ValueError, "configured header limit"):
             decode_headers(payload)
 
