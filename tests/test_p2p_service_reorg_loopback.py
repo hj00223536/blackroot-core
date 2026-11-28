@@ -319,5 +319,30 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.chain.node(invalid_suffix.hash))
 
 
+    async def test_header_batch_rolls_back_when_persistence_callback_fails(self):
+        original_nodes = self.chain.nodes
+        original_best_hash = self.chain.best_hash
+        candidate = None
+        for nonce in range(10000):
+            header = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("fa" * 32), 5, BITS, nonce
+            )
+            if check_proof_of_work(header.serialize(), BITS, POW_LIMIT):
+                candidate = header
+                break
+        self.assertIsNotNone(candidate)
+
+        def fail_persistence(chain):
+            self.assertIs(chain, self.chain)
+            raise RuntimeError("simulated durable header-store failure")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated durable header-store failure"):
+            self.chain.add_batch([candidate], on_commit=fail_persistence)
+
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertIsNone(self.chain.node(candidate.hash))
+
+
 if __name__ == "__main__":
     unittest.main()
