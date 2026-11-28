@@ -145,6 +145,43 @@ class Version2TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writer.frames[1][4:16], b"verack" + bytes(6))
         self.assertTrue(writer.closed)
 
+
+    async def test_v2_handshake_timeout_closes_peer_on_partial_frame(self):
+        reader = asyncio.StreamReader()
+        writer = FakeWriter()
+        reader.feed_data(b"\\x01\\x02\\x03")
+        peer = PeerConnection(
+            reader, writer, magic=MAGIC, local_version=version(101),
+            handshake_timeout=0.02, idle_timeout=1,
+            network_id=NETWORK, genesis_hash=GENESIS,
+        )
+        with self.assertRaisesRegex(TimeoutError, "handshake timeout"):
+            await peer.run()
+        self.assertTrue(writer.closed)
+        self.assertTrue(peer._closed)
+        self.assertFalse(peer.connected)
+
+    async def test_v2_application_frame_before_remote_verack_is_never_dispatched(self):
+        reader = asyncio.StreamReader()
+        writer = FakeWriter()
+        dispatched = []
+        peer = PeerConnection(
+            reader, writer, magic=MAGIC, local_version=version(101),
+            network_id=NETWORK, genesis_hash=GENESIS,
+            on_message=lambda command, payload: dispatched.append((command, payload)),
+        )
+        remote = encode_version2(Version2Message(NETWORK, GENESIS, version(202)))
+        reader.feed_data(
+            encode_message(MAGIC, "version2", remote)
+            + encode_message(MAGIC, "headers", b"premature")
+        )
+        reader.feed_eof()
+        with self.assertRaisesRegex(PeerProtocolError, "before handshake completion"):
+            await peer.run()
+        self.assertEqual(dispatched, [])
+        self.assertTrue(writer.closed)
+        self.assertTrue(peer._closed)
+
     async def test_identity_configuration_must_be_complete(self):
         with self.assertRaisesRegex(ValueError, "configured together"):
             PeerConnection(
