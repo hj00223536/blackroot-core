@@ -930,6 +930,42 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(wait_for_cleanup(), timeout=2)
         self.assertEqual(self.server_manager.peer_count, 0)
 
+
+    async def test_identity_bound_inbound_burst_respects_peer_cap(self):
+        manager = PeerManager(
+            magic=MAGIC,
+            local_version=version(),
+            max_peers=2,
+            network_id=bytes.fromhex("a1" * 32),
+            genesis_hash=bytes.fromhex("b2" * 32),
+            handshake_timeout=2,
+            idle_timeout=5,
+        )
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        clients = await asyncio.gather(
+            *(asyncio.open_connection(host, port) for _ in range(10))
+        )
+        try:
+            async def wait_for_admission():
+                while manager.peer_count < 2:
+                    await asyncio.sleep(0.001)
+
+            await asyncio.wait_for(wait_for_admission(), timeout=1)
+            await asyncio.sleep(0.03)
+            self.assertEqual(manager.peer_count, 2)
+            self.assertEqual(manager._load(), 2)
+            self.assertLessEqual(manager.peer_count, manager.max_peers)
+            self.assertEqual(manager._outbound_reservations, 0)
+        finally:
+            for _, writer in clients:
+                writer.close()
+            await asyncio.gather(
+                *(writer.wait_closed() for _, writer in clients),
+                return_exceptions=True,
+            )
+            await manager.close()
+        self.assertEqual(manager.peer_count, 0)
+
     async def test_slow_inbound_handshake_is_timed_out_and_releases_peer_slot(self):
         manager = PeerManager(
             magic=MAGIC,
