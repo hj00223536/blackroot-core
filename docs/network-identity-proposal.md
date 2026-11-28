@@ -66,12 +66,13 @@ Before enabling synchronization on any non-loopback listener, the protocol revie
 
 ### Required negative and integration tests
 
-- [x] Same magic, different `network_id`: reject before handshake completion and before any application callback (feature-branch unit test).
-- [x] Same magic and `network_id`, different `genesis_hash`: reject before handshake completion and before synchronization (feature-branch unit test).
+- [x] Same magic, different `network_id`: reject before handshake completion and before any application callback (feature-branch loopback manager integration test).
+- [x] Same magic and `network_id`, different `genesis_hash`: reject before handshake completion and before synchronization (feature-branch loopback manager integration test).
 - Different magic: retain the existing frame-level rejection test.
-- [x] Matching identities: complete handshake and permit application messages only after both acknowledgements (feature-branch unit test).
-- [x] Legacy version-1 fallback is rejected by identity-bound v2 sessions; protocol version requires exact match (feature-branch unit tests).
-- Mutated, truncated, oversized, and malformed identity fields: reject without partial connection state or resource leaks.
-- End-to-end loopback sync: prove a peer with mismatched identity cannot trigger header/body requests or alter local chain state.
+- [x] Matching identities: complete handshake and permit application messages only after both acknowledgements (feature-branch loopback manager integration test).
+- [x] Legacy version-1 fallback is rejected by identity-bound v2 sessions; protocol version requires exact match (feature-branch loopback downgrade test plus codec/handshake tests).
+- [x] Truncated marker/identity widths, truncated inner version payload, and trailing bytes: rejected by codec/handshake tests.
+- [ ] Explicit oversized identity-envelope and repeated malformed-handshake resource-leak stress tests remain required.
+- [ ] End-to-end loopback sync: prove a peer with mismatched identity cannot trigger header/body requests or alter local chain state; current loopback tests prove rejection and no application dispatch, but do not yet exercise the full sync pipeline.
 
 The v2 wire format is implemented only on the isolated feature branch pending CI and review. No public endpoint is activated; network identity values remain configuration-supplied, and this mechanism does not authenticate peer operators.
