@@ -595,6 +595,95 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             outbound.handshake.local_version.nonce,
         )
 
+    async def test_identity_bound_managers_complete_v2_handshake_on_loopback(self):
+        network_id = bytes.fromhex("11" * 32)
+        genesis_hash = bytes.fromhex("22" * 32)
+        server = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=genesis_hash, handshake_timeout=1, idle_timeout=5,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=genesis_hash, handshake_timeout=1, idle_timeout=5,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            outbound = await client.connect(host, port)
+
+            async def wait_connected():
+                while not (outbound.connected and server.peer_count == 1):
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_connected(), timeout=2)
+            inbound = server.peers[0]
+            self.assertTrue(inbound.connected)
+            self.assertTrue(outbound.connected)
+            self.assertEqual(inbound.network_id, network_id)
+            self.assertEqual(outbound.network_id, network_id)
+            self.assertEqual(inbound.genesis_hash, genesis_hash)
+            self.assertEqual(outbound.genesis_hash, genesis_hash)
+        finally:
+            await client.close()
+            await server.close()
+
+    async def test_identity_bound_managers_reject_mismatched_network_id(self):
+        genesis_hash = bytes.fromhex("33" * 32)
+        server = PeerManager(
+            magic=MAGIC, local_version=version(),
+            network_id=bytes.fromhex("44" * 32), genesis_hash=genesis_hash,
+            handshake_timeout=1, idle_timeout=5,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(),
+            network_id=bytes.fromhex("55" * 32), genesis_hash=genesis_hash,
+            handshake_timeout=1, idle_timeout=5,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            await client.connect(host, port)
+
+            async def wait_rejected():
+                while server.peer_count or client.peer_count:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_rejected(), timeout=2)
+            self.assertTrue(
+                any("network_id mismatch" in str(error)
+                    for error in server.background_errors)
+            )
+        finally:
+            await client.close()
+            await server.close()
+
+    async def test_identity_bound_managers_reject_mismatched_genesis_hash(self):
+        network_id = bytes.fromhex("66" * 32)
+        server = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=bytes.fromhex("77" * 32),
+            handshake_timeout=1, idle_timeout=5,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=bytes.fromhex("88" * 32),
+            handshake_timeout=1, idle_timeout=5,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            await client.connect(host, port)
+
+            async def wait_rejected():
+                while server.peer_count or client.peer_count:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_rejected(), timeout=2)
+            self.assertTrue(
+                any("genesis_hash mismatch" in str(error)
+                    for error in server.background_errors)
+            )
+        finally:
+            await client.close()
+            await server.close()
+
     async def test_manager_propagates_rate_limits_to_inbound_and_outbound_peers(self):
         clock = lambda: 123.0
         self.server_manager = PeerManager(
