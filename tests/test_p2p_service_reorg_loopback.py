@@ -286,5 +286,38 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.store.verify_integrity()
 
 
+    async def test_header_batch_rolls_back_valid_prefix_when_later_pow_fails(self):
+        original_nodes = self.chain.nodes
+        original_best_hash = self.chain.best_hash
+
+        valid_prefix = None
+        for nonce in range(10000):
+            candidate = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("cd" * 32), 5, BITS, nonce
+            )
+            if check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                valid_prefix = candidate
+                break
+        self.assertIsNotNone(valid_prefix)
+
+        invalid_suffix = None
+        for nonce in range(1000):
+            candidate = BlockHeader(
+                1, valid_prefix.hash, bytes.fromhex("ef" * 32), 6, BITS, nonce
+            )
+            if not check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                invalid_suffix = candidate
+                break
+        self.assertIsNotNone(invalid_suffix)
+
+        with self.assertRaisesRegex(ValueError, "insufficient proof of work"):
+            self.chain.add_batch([valid_prefix, invalid_suffix])
+
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertIsNone(self.chain.node(valid_prefix.hash))
+        self.assertIsNone(self.chain.node(invalid_suffix.hash))
+
+
 if __name__ == "__main__":
     unittest.main()
