@@ -1,4 +1,5 @@
 import asyncio
+import struct
 import unittest
 
 from src.blackroot_p2p import encode_message
@@ -42,14 +43,14 @@ class Version2CodecTests(unittest.TestCase):
 
 
     def test_rejects_truncated_inner_version_payload(self):
-        payload = b"BRP2" + NETWORK + GENESIS + b"\\x00" * 5
+        payload = b"BRP2" + NETWORK + GENESIS + b"\x00" * 5
         with self.assertRaisesRegex(ValueError, "truncated version payload"):
             decode_version2(payload)
 
     def test_rejects_trailing_bytes_after_inner_version_payload(self):
         canonical = encode_version2(Version2Message(NETWORK, GENESIS, version(42)))
         with self.assertRaisesRegex(ValueError, "version payload length mismatch"):
-            decode_version2(canonical + b"\\x00")
+            decode_version2(canonical + b"\x00")
 
     def test_rejects_truncated_marker_and_bad_identity_width(self):
         with self.assertRaisesRegex(ValueError, "truncated"):
@@ -146,10 +147,28 @@ class Version2TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(writer.closed)
 
 
+    async def test_v2_handshake_rejects_oversized_declared_frame_and_closes_peer(self):
+        reader = asyncio.StreamReader()
+        writer = FakeWriter()
+        command = b"version2".ljust(12, b"\\x00")
+        oversized_header = (
+            MAGIC + command + struct.pack("<I", 2_000_001) + bytes(4)
+        )
+        reader.feed_data(oversized_header)
+        peer = PeerConnection(
+            reader, writer, magic=MAGIC, local_version=version(101),
+            network_id=NETWORK, genesis_hash=GENESIS,
+        )
+        with self.assertRaisesRegex(ValueError, "exceeds configured"):
+            await peer.run()
+        self.assertTrue(writer.closed)
+        self.assertTrue(peer._closed)
+        self.assertFalse(peer.connected)
+
     async def test_v2_handshake_timeout_closes_peer_on_partial_frame(self):
         reader = asyncio.StreamReader()
         writer = FakeWriter()
-        reader.feed_data(b"\\x01\\x02\\x03")
+        reader.feed_data(b"\x01\x02\x03")
         peer = PeerConnection(
             reader, writer, magic=MAGIC, local_version=version(101),
             handshake_timeout=0.02, idle_timeout=1,
