@@ -63,6 +63,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         }
         self.served = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
         self.allow_serve = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
+        for event in self.allow_serve.values():
+            event.set()
         self.served_blocks = set()
         self.remote_managers = []
 
@@ -124,6 +126,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             await manager.close()
 
     async def test_disconnect_reassigns_fork_bodies_to_surviving_peer(self):
+        for event in self.allow_serve.values():
+            event.clear()
         assignments = await self.service.reorg.request_missing_bodies(
             self.service._peers()
         )
