@@ -97,6 +97,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             handshake_timeout=2,
             idle_timeout=5,
         )
+        # Install the sync service before opening sockets so every new
+        # PeerConnection receives the real header-validation dispatcher.
         self.service = P2PSyncService(
             self.central, self.chain, self.store, protocol_version=1
         )
