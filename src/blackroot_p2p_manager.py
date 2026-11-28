@@ -528,7 +528,14 @@ class PeerManager:
             queue.close()
         peers = tuple(self._peers)
         await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
+        # Closing the TCP writer does not interrupt an async application
+        # callback already running inside PeerConnection.handle_message().
+        # Cancel every retained session task so a blocked callback cannot
+        # prevent manager shutdown from completing.
         tasks = tuple(self._tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         worker_tasks = tuple(self._application_worker_tasks.values())
