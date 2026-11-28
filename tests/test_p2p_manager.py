@@ -511,6 +511,30 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(node_budget.bytes_in_use, 0)
         self.assertTrue(queue.closed)
 
+    async def test_manager_shutdown_cancels_blocked_peer_session_task(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def blocked_session():
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        task = asyncio.create_task(blocked_session())
+        manager._tasks.add(task)
+        task.add_done_callback(manager._tasks.discard)
+        await asyncio.wait_for(entered.wait(), timeout=1)
+
+        await asyncio.wait_for(manager.close(), timeout=1)
+
+        self.assertTrue(task.cancelled())
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(manager._tasks, set())
+
     async def test_worker_task_creation_failure_rolls_back_admission_marker(self):
         manager = PeerManager(magic=MAGIC, local_version=version())
         queue = ReservedMessageQueue(max_items=1)
