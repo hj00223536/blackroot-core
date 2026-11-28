@@ -35,6 +35,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_p2p_transport.py' -v
       - name: Test P2P manager integration, resource budgets, and lifecycle
         run: python -m unittest discover -s tests -p 'test_p2p_manager.py' -v
+      - name: Test persistent node state atomicity and recovery
+        run: python -m unittest discover -s tests -p 'test_persistent_node_state.py' -v
       - name: Test crash recovery and journal consistency
         run: |
           python -m unittest discover -s tests -p 'test_p2p_lifecycle_process_crash.py' -v
