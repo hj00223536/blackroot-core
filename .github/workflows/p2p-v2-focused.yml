@@ -1,15 +1,14 @@
 name: p2p-v2-focused-tests
 
 on:
-  push:
-    branches: [feature/p2p-v2-network-identity]
+  # Pull requests are the canonical validation path while this branch is under review.
+  # Avoid running the same matrix twice for both the branch push and its open PR.
   pull_request:
     branches: [main]
   workflow_dispatch:
 
-# Avoid duplicate matrix runs piling up on the same feature branch.
 concurrency:
-  group: p2p-v2-focused-${{ github.ref }}
+  group: p2p-v2-focused-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +33,12 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_p2p_headers_codec_boundaries.py' -v
       - name: Test TCP header validation and reorganization loopback
         timeout-minutes: 3
-        run: python -m unittest discover -s tests -p 'test_p2p_service_reorg_loopback.py' -v
+        env:
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          timeout --signal=ABRT --kill-after=10s 150s \
+            python -X faulthandler -m unittest discover -s tests \
+            -p 'test_p2p_service_reorg_loopback.py' -v
       - name: Test validated node configuration binding
         run: python -m unittest discover -s tests -p 'test_node_config.py' -v
       - name: Test P2P transport limits and lifecycle
