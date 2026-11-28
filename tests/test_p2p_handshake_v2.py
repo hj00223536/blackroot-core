@@ -150,7 +150,7 @@ class Version2TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_v2_handshake_rejects_oversized_declared_frame_and_closes_peer(self):
         reader = asyncio.StreamReader()
         writer = FakeWriter()
-        command = b"version2".ljust(12, b"\\x00")
+        command = b"version2".ljust(12, b"\x00")
         oversized_header = (
             MAGIC + command + struct.pack("<I", 2_000_001) + bytes(4)
         )
