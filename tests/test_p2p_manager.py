@@ -628,15 +628,17 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_identity_bound_managers_reject_mismatched_network_id(self):
         genesis_hash = bytes.fromhex("33" * 32)
+        dispatched = []
+        handler = lambda command, payload: dispatched.append((command, payload))
         server = PeerManager(
             magic=MAGIC, local_version=version(),
             network_id=bytes.fromhex("44" * 32), genesis_hash=genesis_hash,
-            handshake_timeout=1, idle_timeout=5,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
         )
         client = PeerManager(
             magic=MAGIC, local_version=version(),
             network_id=bytes.fromhex("55" * 32), genesis_hash=genesis_hash,
-            handshake_timeout=1, idle_timeout=5,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
         )
         try:
             host, port, *_ = await server.start_server("127.0.0.1", 0)
@@ -651,21 +653,24 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
                 any("network_id mismatch" in str(error)
                     for error in server.background_errors)
             )
+            self.assertEqual(dispatched, [])
         finally:
             await client.close()
             await server.close()
 
     async def test_identity_bound_managers_reject_mismatched_genesis_hash(self):
         network_id = bytes.fromhex("66" * 32)
+        dispatched = []
+        handler = lambda command, payload: dispatched.append((command, payload))
         server = PeerManager(
             magic=MAGIC, local_version=version(), network_id=network_id,
             genesis_hash=bytes.fromhex("77" * 32),
-            handshake_timeout=1, idle_timeout=5,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
         )
         client = PeerManager(
             magic=MAGIC, local_version=version(), network_id=network_id,
             genesis_hash=bytes.fromhex("88" * 32),
-            handshake_timeout=1, idle_timeout=5,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
         )
         try:
             host, port, *_ = await server.start_server("127.0.0.1", 0)
@@ -680,6 +685,7 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
                 any("genesis_hash mismatch" in str(error)
                     for error in server.background_errors)
             )
+            self.assertEqual(dispatched, [])
         finally:
             await client.close()
             await server.close()
