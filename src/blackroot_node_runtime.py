@@ -66,6 +66,16 @@ class BlackrootNodeRuntime:
             raise TypeError("state must be a PersistentNodeState")
         if not isinstance(manager, PeerManager):
             raise TypeError("manager must be a PeerManager")
+        if (
+            not isinstance(protocol_version, int)
+            or isinstance(protocol_version, bool)
+            or protocol_version < 1
+        ):
+            raise ValueError("protocol_version must be a positive integer")
+        if manager.local_version.protocol_version != protocol_version:
+            raise ValueError(
+                "runtime protocol_version must match the peer manager's local protocol version"
+            )
         if not isinstance(require_locked_state, bool):
             raise TypeError("require_locked_state must be a bool")
         if not isinstance(require_authenticated_bootstrap, bool):
