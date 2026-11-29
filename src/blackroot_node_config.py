@@ -191,6 +191,7 @@ class TestnetConfig:
             min_protocol_version=self.protocol_version,
             network_id=hashlib.sha256(self.network_id.encode("utf-8")).digest(),
             genesis_hash=self.genesis_hash,
+            loopback_only=True,
         )
 
     def validate_bind_host(self, host: str) -> str:
