@@ -72,7 +72,8 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_accepts_locked_state_when_lock_is_required(self):
         root = Path(self.temp.name) / "locked-runtime"
-        root.mkdir()
+        root.mkdir(mode=0o700)
+        root.chmod(0o700)
         locked_state = PersistentNodeState.open_locked(
             root,
             root / "node.sqlite",
