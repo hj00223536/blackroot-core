@@ -472,6 +472,13 @@ class PeerManager:
             raise RuntimeError("peer manager is closing")
         if not isinstance(host, str) or not host:
             raise ValueError("host must be non-empty text")
+        if self.loopback_only:
+            try:
+                dial_address = ipaddress.ip_address(host)
+            except ValueError as exc:
+                raise ValueError("outbound peer host must be a literal loopback IP address") from exc
+            if not dial_address.is_loopback:
+                raise ValueError("outbound peers may connect only to loopback")
         if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise ValueError("port must be between 1 and 65535")
         if self._load() >= self.max_peers:
