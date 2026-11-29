@@ -331,6 +331,51 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use), (0, 0))
 
 
+    async def test_receive_reservation_released_when_async_handler_is_cancelled(self):
+        reader = asyncio.StreamReader()
+        payload = b"slow-consumer-payload"
+        reader.feed_data(encode_message(MAGIC, "headers", payload))
+        peer_budget = ResourceBudget(max_items=1, max_bytes=256, name="peer-recv")
+        node_budget = ResourceBudget(max_items=1, max_bytes=256, name="node-recv")
+        handler_started = asyncio.Event()
+        never_release = asyncio.Event()
+
+        async def handler(command, received):
+            self.assertEqual((command, received), ("headers", payload))
+            handler_started.set()
+            await never_release.wait()
+
+        peer = PeerConnection(
+            reader, FakeWriter(), magic=MAGIC, local_version=version(407),
+            on_message=handler,
+            receive_resource_budgets=(peer_budget, node_budget),
+        )
+        peer.handshake.local_version_sent = True
+        peer.handshake.remote_version = version(1002)
+        peer.handshake.local_verack_sent = True
+        peer.handshake.remote_verack_received = True
+        peer.handshake._refresh_complete()
+
+        command, received = await peer._read_message()
+        task = asyncio.create_task(peer.handle_message(command, received))
+        await handler_started.wait()
+
+        expected_bytes = 24 + (3 * len(payload))
+        self.assertEqual((peer_budget.items_in_use, peer_budget.bytes_in_use),
+                         (1, expected_bytes))
+        self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use),
+                         (1, expected_bytes))
+
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        self.assertFalse(peer._receive_dispatch_active)
+        self.assertIsNone(peer._pending_receive_reservation)
+        self.assertEqual((peer_budget.items_in_use, peer_budget.bytes_in_use), (0, 0))
+        self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use), (0, 0))
+
+
     async def test_handler_can_transfer_receive_reservation_to_consumer(self):
         reader = asyncio.StreamReader()
         payload = b"queued-payload"
