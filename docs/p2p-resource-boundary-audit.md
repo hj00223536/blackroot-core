@@ -185,3 +185,55 @@ protects against oversized individual frames and per-peer rate excess, but
 there is still no shared node-wide reservation for payload bytes retained
 across peers or application callbacks. The receive and send budgets therefore
 need one coherent ownership/accounting model rather than independent counters.
+
+## Follow-up: conditional outbound reservation coverage
+
+The earlier send-queue finding above describes the implementation at the time of
+that review. The current `PeerConnection.send()` implementation has since
+changed: when a caller injects the optional peer/node send-budget pair, it
+reserves one item and the encoded-frame byte charge synchronously before
+encoding the frame and before waiting for the per-peer send lock. The reservation
+is retained through `writer.drain()` and released in `finally`; if a write has
+started and the send fails or is cancelled, the peer is closed before the
+reservation is released. Regression coverage includes cancellation while a
+second send waits for the lock, verifying that only the cancelled send's charge
+is released while the in-flight send retains its charge.
+
+This is conditional protection, not a default guarantee:
+
+- `PeerConnection` leaves `send_resource_budgets` unset unless the caller
+  supplies it. `PeerManager` likewise enables aggregate send accounting only
+  when both `send_node_budget` and `send_peer_budget_factory` are supplied.
+- With budgets disabled, the send lock still serializes writes but does not cap
+  concurrent waiting send tasks or their aggregate retained memory.
+- With budgets enabled, the configured item and byte limits bound admitted
+  send reservations for the supplied peer and node budgets. They do not bound
+  unrelated application allocations, task creation before `send()` is called,
+  kernel buffers, or process-wide memory.
+- The current reservation charges frame bytes plus the fixed wire header and
+  one item. It is not a separately metered waiter count, CPU-work budget, or
+  drain-time deadline.
+- The manager's budget factories and node budget are caller policy. No default
+  production values are selected by the implementation or this audit.
+
+Accordingly, the historical finding should be read as an identified gap that
+now has an opt-in accounting mechanism and cancellation regression coverage.
+It remains open for deployments that do not configure budgets, and it is not
+evidence of a fully bounded send queue or production-grade backpressure.
+
+## Loopback measurement boundary
+
+Existing manager integration tests already establish real TCP sessions between
+`127.0.0.1` endpoints and exercise legacy/v2 handshake and message paths. A
+future performance harness should build on those tested paths, bind only to
+`127.0.0.1` with an ephemeral port, and report raw observations rather than
+selecting policy values. At minimum, it should record Python/platform details,
+payload sizes, concurrent senders, completed messages/bytes, elapsed monotonic
+time, peak peer/node reservation counters, cancellation and shutdown outcomes,
+and repetitions. It must close both managers in `finally`, enforce test
+deadlines, and avoid external addresses or public listeners.
+
+Such a harness would measure the local host and event-loop configuration only.
+It would not establish production capacity, cross-process coordination, hostile
+network resilience, or safe resource defaults. Those require supported-hardware
+profiles, workload definitions, and independent review.
