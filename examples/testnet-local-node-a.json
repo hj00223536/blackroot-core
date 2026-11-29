@@ -1,5 +1,6 @@
 {
-  "network_id": "blackroot-local-candidate-2026-11-25",
+  "network_name": "BLACKROOT Local Candidate",
+  "network_id": "0000000000000000000000000000000000000000000000000000000000000001",
   "message_magic": "b2a1c3d4",
   "protocol_version": 1,
   "genesis_header": {
