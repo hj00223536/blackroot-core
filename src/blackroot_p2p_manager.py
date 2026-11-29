@@ -528,17 +528,24 @@ class PeerManager:
         for queue in tuple(self._application_queues.values()):
             queue.close()
         peers = tuple(self._peers)
-        await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
-        # Closing the TCP writer does not interrupt an async application
-        # callback already running inside PeerConnection.handle_message().
-        # Cancel every retained session task so a blocked callback cannot
-        # prevent manager shutdown from completing.
+        # Close transports synchronously, then cancel retained session tasks
+        # before awaiting any shielded peer teardown. A session may be inside
+        # an application callback that ignores socket closure; waiting for
+        # peer.close() first would let that callback stall manager shutdown.
+        for peer in peers:
+            try:
+                peer.writer.close()
+            except Exception as close_error:
+                self._background_errors.append(close_error)
         tasks = tuple(self._tasks)
         for task in tasks:
             if not task.done():
                 task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        # Session finally-blocks normally finish peer teardown; this second
+        # pass also covers peers whose session task already exited.
+        await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
         worker_tasks = tuple(self._application_worker_tasks.values())
         for task in worker_tasks:
             task.cancel()
