@@ -17,6 +17,14 @@ def version():
 
 
 class PeerManagerConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self._test_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._test_loop)
+
+    def tearDown(self):
+        asyncio.set_event_loop(None)
+        self._test_loop.close()
+
     def test_rejects_non_finite_boolean_and_non_positive_timeouts(self):
         for name in ("connect_timeout", "handshake_timeout", "idle_timeout"):
             for value in (True, float("nan"), float("inf"), float("-inf"), 0, -1):
