@@ -1,5 +1,4 @@
 import json
-import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +6,7 @@ from pathlib import Path
 from src.blackroot_chain import BlockHeader, ZERO_HASH
 from src.blackroot_consensus import decode_compact_target
 from src.blackroot_node_config import TestnetConfig
+from src.blackroot_network_identity import NetworkIdentity
 from src.blackroot_node import parse_connect_endpoint
 from src.blackroot_p2p_handshake import VersionMessage
 
@@ -27,7 +27,8 @@ def valid_header():
 def config(**overrides):
     header = valid_header()
     values = dict(
-        network_id="blackroot-local-testnet-candidate",
+        network_name="BLACKROOT Local Test Candidate",
+        network_id=NetworkIdentity.from_hex("0000000000000000000000000000000000000000000000000000000000000001"),
         message_magic=bytes.fromhex("b2a1c3d4"),
         protocol_version=1,
         genesis_header=header,
@@ -48,7 +49,7 @@ class TestnetConfigTests(unittest.TestCase):
         self.assertEqual(manager.magic, settings.message_magic)
         self.assertEqual(manager.local_version.protocol_version, 1)
         self.assertEqual(manager.max_peers, 4)
-        self.assertEqual(manager.network_id, hashlib.sha256(settings.network_id.encode("utf-8")).digest())
+        self.assertEqual(manager.network_id, settings.network_id.value)
         self.assertEqual(manager.genesis_hash, settings.genesis_hash)
         self.assertTrue(manager.loopback_only)
 
@@ -75,28 +76,53 @@ class TestnetConfigTests(unittest.TestCase):
 
     def test_reject_production_network_names_and_zero_magic(self):
         with self.assertRaisesRegex(ValueError, "production network name"):
-            config(network_id="mainnet")
+            config(network_name="mainnet")
         with self.assertRaisesRegex(ValueError, "all-zero"):
             config(message_magic=bytes(4))
 
-    def test_network_id_rejects_non_text_and_whitespace_only_values(self):
-        for invalid in ("", "   ", "\t\n", None, 7, b"blackroot"):
-            with self.subTest(network_id=invalid), self.assertRaisesRegex(
-                ValueError, "network_id must be non-empty"
+    def test_network_id_requires_explicit_identity_object(self):
+        for invalid in ("legacy-free-form-id", bytearray(32), None, 7):
+            with self.subTest(network_id=repr(invalid)), self.assertRaisesRegex(
+                TypeError, "explicit NetworkIdentity"
             ):
                 config(network_id=invalid)
 
-    def test_network_id_rejects_noncanonical_whitespace_and_controls(self):
-        for invalid in (" blackroot-local ", "blackroot\nlocal", "blackroot\x00local"):
-            with self.subTest(network_id=repr(invalid)), self.assertRaisesRegex(
-                ValueError, "canonical printable text"
+    def test_network_identity_requires_exact_32_bytes(self):
+        for invalid in (b"", bytes(31), bytes(33)):
+            with self.subTest(network_id_length=len(invalid)), self.assertRaisesRegex(
+                ValueError, "exactly 32 bytes"
             ):
-                config(network_id=invalid)
+                NetworkIdentity(invalid)
+
+    def test_network_identity_json_requires_canonical_lowercase_hex(self):
+        settings = config()
+        header = settings.genesis_header
+        raw = {
+            "network_name": settings.network_name,
+            "network_id": "A" * 64,
+            "message_magic": settings.message_magic.hex(),
+            "protocol_version": settings.protocol_version,
+            "genesis_header": {
+                "version": header.version, "prev_hash": header.prev_hash.hex(),
+                "merkle_root": header.merkle_root.hex(), "timestamp": header.timestamp,
+                "bits": header.bits, "nonce": header.nonce,
+            },
+            "genesis_hash": settings.genesis_hash.hex(),
+            "pow_limit": hex(settings.pow_limit),
+            "p2p_port": settings.p2p_port,
+            "max_peers": settings.max_peers,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "testnet.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "64 lowercase hexadecimal"):
+                TestnetConfig.from_json_file(path)
 
     def test_json_config_rejects_non_text_network_id(self):
         settings = config()
         header = settings.genesis_header
         raw = {
+            "network_name": settings.network_name,
             "network_id": 123,
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
@@ -116,7 +142,7 @@ class TestnetConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "testnet.json"
             path.write_text(json.dumps(raw), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "network_id must be non-empty"):
+            with self.assertRaisesRegex(ValueError, "64 lowercase hexadecimal"):
                 TestnetConfig.from_json_file(path)
 
     def test_manager_requires_matching_protocol_version(self):
@@ -137,7 +163,8 @@ class TestnetConfigTests(unittest.TestCase):
         settings = config()
         header = settings.genesis_header
         raw = {
-            "network_id": settings.network_id,
+            "network_name": settings.network_name,
+            "network_id": settings.network_id.to_hex(),
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
             "genesis_header": {
@@ -180,7 +207,7 @@ class TestnetConfigTests(unittest.TestCase):
         encoded = json.dumps(raw)
         encoded = encoded.replace(
             '"network_id":',
-            '"network_id": "shadow-network", "network_id":',
+            '"network_id": "0000000000000000000000000000000000000000000000000000000000000001", "network_id":',
             1,
         )
         nested_encoded = json.dumps(raw)
@@ -200,7 +227,7 @@ class TestnetConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "testnet.json"
             path.write_text(
-                '{"network_id":"local","genesis_header":{"version":NaN}}',
+                '{"network_name":"local","network_id":"0000000000000000000000000000000000000000000000000000000000000001","genesis_header":{"version":NaN}}',
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "invalid JSON constant"):
@@ -323,7 +350,9 @@ class TestnetConfigTests(unittest.TestCase):
             root / "examples" / "testnet-local-node-b.json"
         )
 
+        self.assertEqual(node_a.network_name, node_b.network_name)
         self.assertEqual(node_a.network_id, node_b.network_id)
+        self.assertEqual(node_a.network_id.to_hex(), "0000000000000000000000000000000000000000000000000000000000000001")
         self.assertEqual(node_a.message_magic, node_b.message_magic)
         self.assertEqual(node_a.genesis_header, node_b.genesis_header)
         self.assertEqual(node_a.genesis_hash, node_b.genesis_hash)
