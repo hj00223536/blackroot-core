@@ -121,9 +121,22 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(wait_handshakes(), timeout=3)
 
     async def asyncTearDown(self):
-        await self.central.close()
-        for manager in self.remote_managers:
-            await manager.close()
+        # Bound each shutdown independently so CI identifies which manager
+        # fails to drain instead of hanging the entire test process.
+        try:
+            await asyncio.wait_for(self.central.close(), timeout=5)
+        finally:
+            results = await asyncio.gather(
+                *(asyncio.wait_for(manager.close(), timeout=5)
+                  for manager in self.remote_managers),
+                return_exceptions=True,
+            )
+            failures = [result for result in results if isinstance(result, BaseException)]
+            if failures:
+                raise AssertionError(
+                    "remote peer manager shutdown failed: "
+                    + "; ".join(repr(error) for error in failures)
+                )
 
     async def test_disconnect_reassigns_fork_bodies_to_surviving_peer(self):
         for event in self.allow_serve.values():
