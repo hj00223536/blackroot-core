@@ -404,9 +404,6 @@ class UTXOStore:
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         with self._connection_scope() as db:
-            integrity = db.execute("PRAGMA integrity_check").fetchall()
-            if integrity != [("ok",)]:
-                raise RuntimeError(f"UTXO SQLite integrity check failed: {integrity!r}")
             issued = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()[0]
             bootstrap_row = db.execute(
                 "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
@@ -670,6 +667,14 @@ class UTXOStore:
                 raise RuntimeError(
                     "persisted live UTXO set is missing or contains unexpected active-chain outputs"
                 )
+
+            # Run SQLite's structural/constraint audit after the explicit
+            # record-level checks above. This preserves precise fail-closed
+            # diagnostics for malformed persisted fields instead of allowing
+            # a CHECK-constraint summary to mask the offending record.
+            integrity = db.execute("PRAGMA integrity_check").fetchall()
+            if integrity != [("ok",)]:
+                raise RuntimeError(f"UTXO SQLite integrity check failed: {integrity!r}")
 
             foreign_key_errors = db.execute("PRAGMA foreign_key_check").fetchall()
             if foreign_key_errors:
