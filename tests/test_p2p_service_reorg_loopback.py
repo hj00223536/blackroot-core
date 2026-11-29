@@ -126,17 +126,29 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         try:
             await asyncio.wait_for(self.central.close(), timeout=5)
         finally:
-            results = await asyncio.gather(
-                *(asyncio.wait_for(manager.close(), timeout=5)
-                  for manager in self.remote_managers),
-                return_exceptions=True,
-            )
-            failures = [result for result in results if isinstance(result, BaseException)]
-            if failures:
-                raise AssertionError(
-                    "remote peer manager shutdown failed: "
-                    + "; ".join(repr(error) for error in failures)
-                )
+            for index, manager in enumerate(self.remote_managers):
+                try:
+                    await asyncio.wait_for(manager.close(), timeout=5)
+                except asyncio.TimeoutError as exc:
+                    def describe_task(task):
+                        frames = task.get_stack()
+                        return {
+                            "name": task.get_name(),
+                            "done": task.done(),
+                            "stack": [
+                                f"{frame.f_code.co_filename}:{frame.f_lineno}:{frame.f_code.co_name}"
+                                for frame in frames
+                            ],
+                        }
+
+                    close_task = manager._close_task
+                    raise AssertionError(
+                        f"remote manager {index} shutdown timed out; "
+                        f"peers={manager.peer_count}; "
+                        f"session_tasks={[describe_task(task) for task in manager._tasks]}; "
+                        f"close_task={describe_task(close_task) if close_task else None}; "
+                        f"server_serving={manager.listening}"
+                    ) from exc
 
     async def test_disconnect_reassigns_fork_bodies_to_surviving_peer(self):
         for event in self.allow_serve.values():
