@@ -428,14 +428,6 @@ class UTXOStore:
                     "non-zero bootstrap issuance is not accepted by the strict integrity gate"
                 )
             active_block_count = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
-            if active_block_count == 0:
-                live_bootstrap_value = db.execute(
-                    "SELECT COALESCE(SUM(value), 0) FROM utxos"
-                ).fetchone()[0]
-                if live_bootstrap_value < 0 or live_bootstrap_value > bootstrap_issued:
-                    raise RuntimeError(
-                        "persisted pre-activation UTXO value exceeds recorded issuance accounting"
-                    )
             issuance_rows = db.execute(
                 "SELECT height, subsidy_issued FROM blocks ORDER BY height"
             ).fetchall()
@@ -461,7 +453,7 @@ class UTXOStore:
                 if prev_hash != expected_parent:
                     raise RuntimeError("UTXO active block parent linkage is corrupt")
                 if len(bytes(stored_header)) != 80:
-                    raise RuntimeError("persisted active block header does not match the required 80-byte encoding")
+                    raise RuntimeError("persisted active block header must be exactly 80 bytes")
                 tx_rows = db.execute(
                     "SELECT position, txid, raw_transaction FROM block_transactions "
                     "WHERE height=? ORDER BY position",
@@ -640,12 +632,24 @@ class UTXOStore:
                 if source is not None:
                     source_height, source_position, source_tx = source
                     if output_index >= len(source_tx.outputs):
-                        raise RuntimeError("persisted UTXO output index is absent from its active transaction")
+                        # Defer unexpected active-chain outpoints to the
+                        # reverse live-set reconciliation below so the audit
+                        # reports the set-level integrity violation.
+                        continue
                     source_output = source_tx.outputs[output_index]
                     if value != source_output.value or bytes(script_pubkey) != source_output.script_pubkey:
                         raise RuntimeError("persisted UTXO output does not match its active transaction")
                     if created_height != source_height or is_coinbase != int(source_position == 0):
                         raise RuntimeError("persisted UTXO provenance does not match its active transaction")
+
+            if active_block_count == 0:
+                live_bootstrap_value = db.execute(
+                    "SELECT COALESCE(SUM(value), 0) FROM utxos"
+                ).fetchone()[0]
+                if live_bootstrap_value < 0 or live_bootstrap_value > bootstrap_issued:
+                    raise RuntimeError(
+                        "persisted pre-activation UTXO value exceeds recorded issuance accounting"
+                    )
 
             # Every unspent output created by an active-chain transaction must
             # exist in the live UTXO set. The checks above validate rows that
