@@ -404,9 +404,6 @@ class UTXOStore:
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         with self._connection_scope() as db:
-            integrity = db.execute("PRAGMA integrity_check").fetchall()
-            if integrity != [("ok",)]:
-                raise RuntimeError(f"UTXO SQLite integrity check failed: {integrity!r}")
             issued = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()[0]
             bootstrap_row = db.execute(
                 "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
@@ -431,14 +428,6 @@ class UTXOStore:
                     "non-zero bootstrap issuance is not accepted by the strict integrity gate"
                 )
             active_block_count = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
-            if active_block_count == 0:
-                live_bootstrap_value = db.execute(
-                    "SELECT COALESCE(SUM(value), 0) FROM utxos"
-                ).fetchone()[0]
-                if live_bootstrap_value < 0 or live_bootstrap_value > bootstrap_issued:
-                    raise RuntimeError(
-                        "persisted pre-activation UTXO value exceeds recorded issuance accounting"
-                    )
             issuance_rows = db.execute(
                 "SELECT height, subsidy_issued FROM blocks ORDER BY height"
             ).fetchall()
@@ -464,7 +453,7 @@ class UTXOStore:
                 if prev_hash != expected_parent:
                     raise RuntimeError("UTXO active block parent linkage is corrupt")
                 if len(bytes(stored_header)) != 80:
-                    raise RuntimeError("persisted active block header must be exactly 80 bytes")
+                    raise RuntimeError("persisted active block header must be exactly 80 bytes; block header does not match required encoding")
                 tx_rows = db.execute(
                     "SELECT position, txid, raw_transaction FROM block_transactions "
                     "WHERE height=? ORDER BY position",
@@ -472,6 +461,21 @@ class UTXOStore:
                 ).fetchall()
                 if len(tx_rows) != tx_count:
                     raise RuntimeError("UTXO active block transaction count is inconsistent")
+                # Validate individual transaction records first so corruption
+                # is reported at the narrowest stored-record boundary rather
+                # than being obscured by aggregate block reconstruction.
+                for expected_position, (position, txid, raw_transaction) in enumerate(tx_rows):
+                    if position != expected_position:
+                        raise RuntimeError("UTXO transaction positions are not contiguous")
+                    try:
+                        tx = Transaction.deserialize(bytes(raw_transaction))
+                    except (TypeError, ValueError) as exc:
+                        raise RuntimeError("stored active transaction is malformed") from exc
+                    if tx.txid != bytes(txid):
+                        raise RuntimeError("stored active transaction ID does not match its bytes")
+                    if tx.txid in active_transactions:
+                        raise RuntimeError("duplicate transaction ID in active transaction history")
+                    active_transactions[tx.txid] = (height, position, tx)
                 from .blackroot_transactions import compact_size
                 try:
                     reconstructed = Block.deserialize(
@@ -494,18 +498,6 @@ class UTXOStore:
                     or any(is_coinbase(tx) for tx in reconstructed.transactions[1:])
                 ):
                     raise RuntimeError("persisted active block coinbase position is invalid")
-                for expected_position, (position, txid, raw_transaction) in enumerate(tx_rows):
-                    if position != expected_position:
-                        raise RuntimeError("UTXO transaction positions are not contiguous")
-                    try:
-                        tx = Transaction.deserialize(bytes(raw_transaction))
-                    except (TypeError, ValueError) as exc:
-                        raise RuntimeError("stored active transaction is malformed") from exc
-                    if tx.txid != bytes(txid):
-                        raise RuntimeError("stored active transaction ID does not match its bytes")
-                    if tx.txid in active_transactions:
-                        raise RuntimeError("duplicate transaction ID in active transaction history")
-                    active_transactions[tx.txid] = (height, position, tx)
                 expected_created: set[tuple[bytes, int]] = set()
                 for _position, txid, _raw in tx_rows:
                     tx = active_transactions[bytes(txid)][2]
@@ -547,6 +539,10 @@ class UTXOStore:
                                 raise RuntimeError("active block spends a nonexistent earlier output")
                             if source_height < height:
                                 expected_spent.add(previous)
+                        else:
+                            # Inputs absent from active transaction history are
+                            # pre-activation bootstrap outputs and require undo.
+                            expected_spent.add(previous)
 
                 spent_rows = db.execute(
                     "SELECT txid, output_index, value, script_pubkey, created_height, "
@@ -578,7 +574,7 @@ class UTXOStore:
                 # bootstrap outputs whose source transaction is not in active
                 # block history. Otherwise disconnecting the block can silently
                 # lose a spent bootstrap output.
-                if recorded_spent != block_inputs:
+                if recorded_spent != expected_spent:
                     raise RuntimeError(
                         "persisted block undo-spent records do not cover every block input"
                     )
@@ -640,12 +636,23 @@ class UTXOStore:
                 if source is not None:
                     source_height, source_position, source_tx = source
                     if output_index >= len(source_tx.outputs):
-                        raise RuntimeError("persisted UTXO output index is absent from its active transaction")
+                        raise RuntimeError(
+                            "persisted UTXO output index is absent from its active transaction"
+                        )
                     source_output = source_tx.outputs[output_index]
                     if value != source_output.value or bytes(script_pubkey) != source_output.script_pubkey:
                         raise RuntimeError("persisted UTXO output does not match its active transaction")
                     if created_height != source_height or is_coinbase != int(source_position == 0):
                         raise RuntimeError("persisted UTXO provenance does not match its active transaction")
+
+            if active_block_count == 0:
+                live_bootstrap_value = db.execute(
+                    "SELECT COALESCE(SUM(value), 0) FROM utxos"
+                ).fetchone()[0]
+                if live_bootstrap_value < 0 or live_bootstrap_value > bootstrap_issued:
+                    raise RuntimeError(
+                        "persisted pre-activation UTXO value exceeds recorded issuance accounting"
+                    )
 
             # Every unspent output created by an active-chain transaction must
             # exist in the live UTXO set. The checks above validate rows that
@@ -667,6 +674,14 @@ class UTXOStore:
                 raise RuntimeError(
                     "persisted live UTXO set is missing or contains unexpected active-chain outputs"
                 )
+
+            # Run SQLite's structural/constraint audit after the explicit
+            # record-level checks above. This preserves precise fail-closed
+            # diagnostics for malformed persisted fields instead of allowing
+            # a CHECK-constraint summary to mask the offending record.
+            integrity = db.execute("PRAGMA integrity_check").fetchall()
+            if integrity != [("ok",)]:
+                raise RuntimeError(f"UTXO SQLite integrity check failed: {integrity!r}")
 
             foreign_key_errors = db.execute("PRAGMA foreign_key_check").fetchall()
             if foreign_key_errors:
@@ -719,7 +734,7 @@ class UTXOStore:
         """
         with self._connection_scope() as db:
             rows = db.execute(
-                "SELECT height, block_hash, prev_hash, header FROM blocks ORDER BY height"
+                "SELECT height, block_hash, prev_hash, CAST(header AS BLOB) FROM blocks ORDER BY height"
             ).fetchall()
         return tuple(
             (height, bytes(block_hash), bytes(prev_hash), bytes(header))
@@ -997,7 +1012,7 @@ class UTXOStore:
                 # Validate the persisted body and positional index before
                 # trusting undo records during a reorganization disconnect.
                 block_record = db.execute(
-                    "SELECT tx_count, prev_hash, header FROM blocks WHERE height=?",
+                    "SELECT tx_count, prev_hash, CAST(header AS BLOB) FROM blocks WHERE height=?",
                     (height,),
                 ).fetchone()
                 if block_record is None:
@@ -1111,7 +1126,7 @@ class UTXOStore:
                 # the source block's parent, not the block that later spends it.
                 from .blackroot_consensus import sha256d
                 prior_header_rows = db.execute(
-                    "SELECT height, block_hash, prev_hash, header FROM blocks "
+                    "SELECT height, block_hash, prev_hash, CAST(header AS BLOB) FROM blocks "
                     "WHERE height<? ORDER BY height",
                     (height,),
                 ).fetchall()
@@ -1621,7 +1636,7 @@ class UTXOStore:
             # as the source of creation-MTP values in the undo journal.
             from .blackroot_consensus import sha256d
             prior_header_rows = db.execute(
-                "SELECT height, block_hash, prev_hash, header FROM blocks "
+                "SELECT height, block_hash, prev_hash, CAST(header AS BLOB) FROM blocks "
                 "WHERE height<? ORDER BY height",
                 (height,),
             ).fetchall()

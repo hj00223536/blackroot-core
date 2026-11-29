@@ -158,7 +158,9 @@ class TrustCheckpointStore:
         ).fetchone()
         if row is None:
             raise ValueError("trust checkpoint is not initialized")
-        if row != (network, expected_sequence, digest):
+        if row[0] != network:
+            raise ValueError("trust checkpoint network mismatch")
+        if row[1:] != (expected_sequence, digest):
             raise ValueError("trust checkpoint does not match externally pinned current state")
 
     def current(self) -> tuple[str, int, str, str | None]:

@@ -110,7 +110,8 @@ class PersistentNodeStateTests(unittest.TestCase):
 
     def test_strict_bootstrap_policy_is_enforced_by_locked_open_and_releases_lock(self):
         data_dir = self.root / "strict-locked"
-        data_dir.mkdir()
+        data_dir.mkdir(mode=0o700)
+        data_dir.chmod(0o700)
         database = data_dir / "node.sqlite"
         UTXOStore(database).add_genesis_output(
             OutPoint(bytes.fromhex("77" * 32), 0),
@@ -234,6 +235,44 @@ class PersistentNodeStateTests(unittest.TestCase):
             self.assertEqual(state.utxos.tip(), None)
         finally:
             state.close()
+
+    def test_synced_header_batch_rolls_back_memory_and_database_on_persist_failure(self):
+        state = self.coordinated_state()
+        candidate = make_block(self.genesis_block.header.hash, 1, 2)
+        original_persist = state.headers.persist_chain
+
+        def fail_after_durable_write(chain):
+            original_persist(chain)
+            raise RuntimeError("simulated failure after synced-header write")
+
+        state.headers.persist_chain = fail_after_durable_write
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "simulated failure after synced-header write"
+            ):
+                state.headers.chain.add_batch(
+                    [candidate.header],
+                    on_commit=state.persist_synced_headers,
+                )
+
+            self.assertEqual(state.headers.chain.height, 0)
+            self.assertIsNone(state.headers.chain.node(candidate.header.hash))
+            self.assertEqual(state.headers.chain.best_hash, self.genesis_block.header.hash)
+        finally:
+            state.headers.persist_chain = original_persist
+            state.close()
+
+        reopened = self.coordinated_state()
+        try:
+            self.assertEqual(reopened.headers.chain.height, 0)
+            self.assertIsNone(reopened.headers.chain.node(candidate.header.hash))
+            self.assertEqual(
+                reopened.headers.chain.best_hash,
+                self.genesis_block.header.hash,
+            )
+            self.assertFalse(reopened.recovery_journal.pending())
+        finally:
+            reopened.close()
 
     def test_coordinated_reorganization_commits_header_utxo_and_journal_state(self):
         state = self.coordinated_state()

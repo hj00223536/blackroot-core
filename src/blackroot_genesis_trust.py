@@ -104,6 +104,8 @@ def validate_trust_configuration(
     pinned_digest = _hex(pinned_config_digest, "pinned_config_digest", 64)
     if network_id != expected_network:
         raise ValueError("trust configuration network mismatch")
+    if digest != pinned_digest:
+        raise ValueError("trust configuration digest does not match external pin")
     sequence = config_snapshot["sequence"]
     if type(sequence) is not int or sequence < 1 or sequence > _MAX_SAFE_INTEGER:
         raise ValueError("trust configuration sequence must be a positive safe integer")

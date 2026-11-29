@@ -1,6 +1,7 @@
 import asyncio
 import struct
 import unittest
+from unittest.mock import patch
 
 from src.blackroot_p2p import encode_message
 from src.blackroot_p2p_handshake import VersionMessage, encode_version
@@ -57,12 +58,6 @@ class FakeClock:
 
 class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-    async def test_receive_dispatch_state_starts_inactive_and_resets_after_error(self):
-        self.assertFalse(self.peer._receive_dispatch_active)
-        with self.assertRaisesRegex(PeerProtocolError, "before handshake completion"):
-            await self.peer.handle_message("headers", b"payload")
-        self.assertFalse(self.peer._receive_dispatch_active)
-
         self.writer = FakeWriter()
         self.peer = PeerConnection(
             asyncio.StreamReader(),
@@ -70,6 +65,12 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
             magic=MAGIC,
             local_version=version(101),
         )
+
+    async def test_receive_dispatch_state_starts_inactive_and_resets_after_error(self):
+        self.assertFalse(self.peer._receive_dispatch_active)
+        with self.assertRaisesRegex(PeerProtocolError, "before handshake completion"):
+            await self.peer.handle_message("headers", b"payload")
+        self.assertFalse(self.peer._receive_dispatch_active)
 
     def test_rejects_boolean_minimum_protocol_version(self):
         with self.assertRaisesRegex(ValueError, "positive integer"):
@@ -176,8 +177,7 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_limit_rejects_before_reading_payload_body(self):
         reader = asyncio.StreamReader()
-        command_field = b"inv" + bytes(9)
-        frame_header = MAGIC + command_field + struct.pack("<I", 1) + bytes(4)
+        frame_header = encode_message(MAGIC, "inv", b"x")[:24]
         reader.feed_data(frame_header + b"x" + frame_header)
         peer = PeerConnection(
             reader,
@@ -440,8 +440,11 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_data(
             MAGIC + b"version" + bytes(5) + struct.pack("<I", 291) + bytes(4)
         )
+        peer = PeerConnection(
+            reader, FakeWriter(), magic=MAGIC, local_version=version(101)
+        )
         with self.assertRaisesRegex(PeerProtocolError, "version payload exceeds"):
-            await self.peer._read_message()
+            await peer._read_message()
         self.assertEqual(len(reader._buffer), 0)
 
     async def test_rejects_wrong_control_payload_length_before_reading_body(self):

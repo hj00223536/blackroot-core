@@ -346,7 +346,7 @@ Path(result).write_text(outcome)
             (self.headers.median_time_past(self.side_two.header.prev_hash),),
         )
 
-    def test_reorganization_restores_spent_ordinary_output(self):
+    def test_reorganization_refuses_unauthenticated_bootstrap_restore(self):
         path = Path(self.temp.name) / "ordinary-spend-reorg.sqlite"
         store = UTXOStore(path)
         genesis = mined_block(0, ZERO_HASH, 1)
@@ -398,14 +398,20 @@ Path(result).write_text(outcome)
         side_two = mined_block(2, side_one.header.hash, 4)
         headers.add_to_branch(side_one.header)
         headers.add_to_branch(side_two.header)
-        switched = store.reorganize_to_best(
-            headers,
-            {side_one.header.hash: side_one, side_two.header.hash: side_two},
-        )
-        self.assertEqual(switched, (2, side_two.header.hash))
-        self.assertEqual(store.get(funding), previous_output)
+        before_tip = store.tip()
+        before_count = store.count()
+        with self.assertRaisesRegex(RuntimeError, "unauthenticated bootstrap input"):
+            store.reorganize_to_best(
+                headers,
+                {side_one.header.hash: side_one, side_two.header.hash: side_two},
+            )
+        self.assertEqual(store.tip(), before_tip)
+        self.assertEqual(store.count(), before_count)
+        self.assertIsNone(store.get(funding))
         self.assertIsNone(store.get(recipient))
-        self.assertIsNone(store.get(final_recipient))
+        self.assertEqual(
+            store.get(final_recipient), TxOutput(9_000, b"final-recipient")
+        )
         store.verify_integrity()
 
     def test_reorganization_back_to_old_branch_restores_exact_coinbase_utxo_state(self):

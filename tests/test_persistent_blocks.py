@@ -148,7 +148,7 @@ class PersistentBlockTests(unittest.TestCase):
         self.assertEqual(self.store.count(), 0)
 
 
-    def test_disconnect_tip_restores_spent_parent_utxo(self):
+    def test_disconnect_tip_refuses_unauthenticated_bootstrap_restore(self):
         signing_key = ec.derive_private_key(1, ec.SECP256K1())
         pubkey = signing_key.public_key().public_bytes(
             serialization.Encoding.X962,
@@ -169,11 +169,14 @@ class PersistentBlockTests(unittest.TestCase):
         self.store.connect_block(second, 1)
         self.assertIsNone(self.store.get(funding))
 
-        self.assertEqual(self.store.disconnect_tip(second.header.hash), (1, second.header.hash))
-        self.assertEqual(self.store.tip(), (0, genesis.header.hash))
-        self.assertEqual(self.store.get(funding), previous_output)
-        self.assertIsNone(self.store.get(OutPoint(next_cb.txid, 0)))
-        self.assertIsNone(self.store.get(OutPoint(spend.txid, 0)))
+        before_tip = self.store.tip()
+        before_count = self.store.count()
+        with self.assertRaisesRegex(RuntimeError, "unauthenticated bootstrap input"):
+            self.store.disconnect_tip(second.header.hash)
+        self.assertEqual(self.store.tip(), before_tip)
+        self.assertEqual(self.store.count(), before_count)
+        self.assertIsNone(self.store.get(funding))
+        self.assertIsNotNone(self.store.get(OutPoint(next_cb.txid, 0)))
 
 
     def test_persistent_store_rejects_immature_coinbase_spend_and_persists_origin(self):

@@ -1,8 +1,10 @@
 import asyncio
+import struct
 import unittest
 from unittest.mock import patch
 
-from src.blackroot_p2p_handshake import VersionMessage
+from src.blackroot_p2p import HEADER_SIZE, decode_message, encode_message
+from src.blackroot_p2p_handshake import VersionMessage, encode_version
 from src.blackroot_p2p_manager import PeerManager
 from src.blackroot_p2p_resources import ResourceBudget, reserve_resources
 from src.blackroot_p2p_queue import ReservedMessageQueue
@@ -15,6 +17,14 @@ def version():
 
 
 class PeerManagerConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self._test_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._test_loop)
+
+    def tearDown(self):
+        asyncio.set_event_loop(None)
+        self._test_loop.close()
+
     def test_rejects_non_finite_boolean_and_non_positive_timeouts(self):
         for name in ("connect_timeout", "handshake_timeout", "idle_timeout"):
             for value in (True, float("nan"), float("inf"), float("-inf"), 0, -1):
@@ -509,6 +519,30 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(node_budget.bytes_in_use, 0)
         self.assertTrue(queue.closed)
 
+    async def test_manager_shutdown_cancels_blocked_peer_session_task(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def blocked_session():
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        task = asyncio.create_task(blocked_session())
+        manager._tasks.add(task)
+        task.add_done_callback(manager._tasks.discard)
+        await asyncio.wait_for(entered.wait(), timeout=1)
+
+        await asyncio.wait_for(manager.close(), timeout=1)
+
+        self.assertTrue(task.cancelled())
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(manager._tasks, set())
+
     async def test_worker_task_creation_failure_rolls_back_admission_marker(self):
         manager = PeerManager(magic=MAGIC, local_version=version())
         queue = ReservedMessageQueue(max_items=1)
@@ -595,6 +629,141 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             outbound.handshake.local_version.nonce,
         )
 
+    async def test_identity_bound_managers_complete_v2_handshake_on_loopback(self):
+        network_id = bytes.fromhex("11" * 32)
+        genesis_hash = bytes.fromhex("22" * 32)
+        server = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=genesis_hash, handshake_timeout=1, idle_timeout=5,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=genesis_hash, handshake_timeout=1, idle_timeout=5,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            outbound = await client.connect(host, port)
+
+            async def wait_connected():
+                while not (outbound.connected and server.peer_count == 1):
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_connected(), timeout=2)
+            inbound = server.peers[0]
+            self.assertTrue(inbound.connected)
+            self.assertTrue(outbound.connected)
+            self.assertEqual(inbound.network_id, network_id)
+            self.assertEqual(outbound.network_id, network_id)
+            self.assertEqual(inbound.genesis_hash, genesis_hash)
+            self.assertEqual(outbound.genesis_hash, genesis_hash)
+        finally:
+            await client.close()
+            await server.close()
+
+
+    async def test_identity_bound_manager_rejects_legacy_downgrade_on_loopback(self):
+        dispatched = []
+        manager = PeerManager(
+            magic=MAGIC,
+            local_version=version(),
+            network_id=bytes.fromhex("91" * 32),
+            genesis_hash=bytes.fromhex("92" * 32),
+            handshake_timeout=1,
+            idle_timeout=5,
+            on_message=lambda command, payload: dispatched.append((command, payload)),
+        )
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        reader, writer = await asyncio.open_connection(host, port)
+        try:
+            header = await asyncio.wait_for(reader.readexactly(HEADER_SIZE), timeout=1)
+            payload_length = struct.unpack_from("<I", header, 16)[0]
+            payload = await asyncio.wait_for(reader.readexactly(payload_length), timeout=1)
+            command, _ = decode_message(header + payload, MAGIC)
+            self.assertEqual(command, "version2")
+
+            legacy_frame = encode_message(MAGIC, "version", encode_version(version()))
+            writer.write(legacy_frame)
+            await writer.drain()
+
+            async def wait_rejected():
+                while manager.peer_count:
+                    await asyncio.sleep(0.005)
+
+            await asyncio.wait_for(wait_rejected(), timeout=1)
+            self.assertTrue(
+                any("legacy version-1 handshake is disabled" in str(error)
+                    for error in manager.background_errors)
+            )
+            self.assertEqual(dispatched, [])
+        finally:
+            writer.close()
+            await asyncio.gather(writer.wait_closed(), return_exceptions=True)
+            await manager.close()
+
+    async def test_identity_bound_managers_reject_mismatched_network_id(self):
+        genesis_hash = bytes.fromhex("33" * 32)
+        dispatched = []
+        handler = lambda command, payload: dispatched.append((command, payload))
+        server = PeerManager(
+            magic=MAGIC, local_version=version(),
+            network_id=bytes.fromhex("44" * 32), genesis_hash=genesis_hash,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(),
+            network_id=bytes.fromhex("55" * 32), genesis_hash=genesis_hash,
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            await client.connect(host, port)
+
+            async def wait_rejected():
+                while server.peer_count or client.peer_count:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_rejected(), timeout=2)
+            self.assertTrue(
+                any("network_id mismatch" in str(error)
+                    for error in server.background_errors)
+            )
+            self.assertEqual(dispatched, [])
+        finally:
+            await client.close()
+            await server.close()
+
+    async def test_identity_bound_managers_reject_mismatched_genesis_hash(self):
+        network_id = bytes.fromhex("66" * 32)
+        dispatched = []
+        handler = lambda command, payload: dispatched.append((command, payload))
+        server = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=bytes.fromhex("77" * 32),
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(), network_id=network_id,
+            genesis_hash=bytes.fromhex("88" * 32),
+            handshake_timeout=1, idle_timeout=5, on_message=handler,
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            await client.connect(host, port)
+
+            async def wait_rejected():
+                while server.peer_count or client.peer_count:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_rejected(), timeout=2)
+            self.assertTrue(
+                any("genesis_hash mismatch" in str(error)
+                    for error in server.background_errors)
+            )
+            self.assertEqual(dispatched, [])
+        finally:
+            await client.close()
+            await server.close()
+
     async def test_manager_propagates_rate_limits_to_inbound_and_outbound_peers(self):
         clock = lambda: 123.0
         self.server_manager = PeerManager(
@@ -677,27 +846,22 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_during_pending_dial_prevents_peer_registration(self):
         from unittest.mock import patch
-        from unittest.mock import MagicMock
 
         dial_started = asyncio.Event()
-        finish_dial = asyncio.Event()
-        writer = MagicMock()
+        never_complete = asyncio.Event()
 
         async def blocked_dial(*args, **kwargs):
             dial_started.set()
-            await finish_dial.wait()
-            return asyncio.StreamReader(), writer
+            await never_complete.wait()
 
         with patch("src.blackroot_p2p_manager.asyncio.open_connection", side_effect=blocked_dial):
             task = asyncio.create_task(self.client_manager.connect("127.0.0.1", 1))
             await asyncio.wait_for(dial_started.wait(), timeout=1)
             self.assertEqual(self.client_manager._outbound_reservations, 1)
             await self.client_manager.close()
-            finish_dial.set()
-            with self.assertRaisesRegex(RuntimeError, "closed during connect"):
+            with self.assertRaises(asyncio.CancelledError):
                 await task
 
-        writer.close.assert_called_once_with()
         self.assertEqual(self.client_manager._outbound_reservations, 0)
         self.assertEqual(self.client_manager.peer_count, 0)
 
@@ -735,10 +899,13 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         inbound_host, inbound_port, *_ = await manager.start_server("127.0.0.1", 0)
         inbound_writer = None
         try:
-            outbound_result, inbound_result = await asyncio.gather(
-                manager.connect(external_host, external_port),
-                asyncio.open_connection(inbound_host, inbound_port),
-                return_exceptions=True,
+            outbound_result, inbound_result = await asyncio.wait_for(
+                asyncio.gather(
+                    manager.connect(external_host, external_port),
+                    asyncio.open_connection(inbound_host, inbound_port),
+                    return_exceptions=True,
+                ),
+                timeout=3,
             )
             if not isinstance(inbound_result, BaseException):
                 _, inbound_writer = inbound_result
@@ -754,16 +921,21 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             if inbound_writer is not None:
                 inbound_writer.close()
                 await asyncio.gather(inbound_writer.wait_closed(), return_exceptions=True)
-            await manager.close()
-            external_server.close()
-            await external_server.wait_closed()
+            # Close the remote endpoints first so the managed peer session
+            # observes EOF before manager teardown joins its session task.
             for writer in external_writers:
                 writer.close()
+            # The server-side wait_closed() may need the outbound client
+            # endpoint to close first, so join the manager before waiting
+            # for the accepted server streams.
+            await manager.close()
             if external_writers:
                 await asyncio.gather(
                     *(writer.wait_closed() for writer in external_writers),
                     return_exceptions=True,
                 )
+            external_server.close()
+            await external_server.wait_closed()
 
     async def test_inbound_accept_burst_cannot_oversubscribe_peer_cap(self):
         host, port, *_ = await self.server_manager.start_server("127.0.0.1", 0)
@@ -792,6 +964,42 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.wait_for(wait_for_cleanup(), timeout=2)
         self.assertEqual(self.server_manager.peer_count, 0)
+
+
+    async def test_identity_bound_inbound_burst_respects_peer_cap(self):
+        manager = PeerManager(
+            magic=MAGIC,
+            local_version=version(),
+            max_peers=2,
+            network_id=bytes.fromhex("a1" * 32),
+            genesis_hash=bytes.fromhex("b2" * 32),
+            handshake_timeout=2,
+            idle_timeout=5,
+        )
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        clients = await asyncio.gather(
+            *(asyncio.open_connection(host, port) for _ in range(10))
+        )
+        try:
+            async def wait_for_admission():
+                while manager.peer_count < 2:
+                    await asyncio.sleep(0.001)
+
+            await asyncio.wait_for(wait_for_admission(), timeout=1)
+            await asyncio.sleep(0.03)
+            self.assertEqual(manager.peer_count, 2)
+            self.assertEqual(manager._load(), 2)
+            self.assertLessEqual(manager.peer_count, manager.max_peers)
+            self.assertEqual(manager._outbound_reservations, 0)
+        finally:
+            for _, writer in clients:
+                writer.close()
+            await asyncio.gather(
+                *(writer.wait_closed() for _, writer in clients),
+                return_exceptions=True,
+            )
+            await manager.close()
+        self.assertEqual(manager.peer_count, 0)
 
     async def test_slow_inbound_handshake_is_timed_out_and_releases_peer_slot(self):
         manager = PeerManager(
@@ -978,6 +1186,27 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(second, timeout=1)
         self.assertTrue(manager._close_complete.is_set())
         self.assertEqual(manager.peer_count, 0)
+
+    async def test_manager_shutdown_does_not_schedule_disconnect_work(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        client = PeerManager(magic=MAGIC, local_version=version())
+        disconnected = []
+
+        async def on_disconnected(peer):
+            disconnected.append(peer)
+
+        manager.on_peer_disconnected = on_disconnected
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        await client.connect(host, port)
+
+        async def wait_connected():
+            while manager.peer_count != 1 or not manager.peers[0].connected:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_connected(), timeout=2)
+        await asyncio.wait_for(manager.close(), timeout=1)
+        self.assertEqual(disconnected, [])
+        await client.close()
 
     async def test_close_stops_listener_and_removes_peers(self):
         await self.server_manager.start_server("127.0.0.1", 0)

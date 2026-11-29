@@ -34,6 +34,8 @@ class PeerManager:
         handshake_timeout: float = 10.0,
         idle_timeout: float = 120.0,
         min_protocol_version: int = 1,
+        network_id: bytes | None = None,
+        genesis_hash: bytes | None = None,
         on_message: MessageHandler | None = None,
         on_peer_message_factory: Callable[[PeerConnection], MessageHandler] | None = None,
         on_peer_error: Callable[[Exception], object] | None = None,
@@ -126,6 +128,14 @@ class PeerManager:
         self.connect_timeout = connect_timeout
         self.handshake_timeout = handshake_timeout
         self.idle_timeout = idle_timeout
+        if (network_id is None) != (genesis_hash is None):
+            raise ValueError("network_id and genesis_hash must be configured together")
+        if network_id is not None and (not isinstance(network_id, bytes) or len(network_id) != 32):
+            raise ValueError("network_id must be exactly 32 bytes")
+        if genesis_hash is not None and (not isinstance(genesis_hash, bytes) or len(genesis_hash) != 32):
+            raise ValueError("genesis_hash must be exactly 32 bytes")
+        self.network_id = network_id
+        self.genesis_hash = genesis_hash
         self.min_protocol_version = min_protocol_version
         self.control_messages_per_second = control_messages_per_second
         self.control_message_burst = control_message_burst
@@ -276,6 +286,7 @@ class PeerManager:
                 reader, writer, magic=self.magic, local_version=self._new_version(),
                 max_payload=self.max_payload, handshake_timeout=self.handshake_timeout,
                 idle_timeout=self.idle_timeout, min_protocol_version=self.min_protocol_version,
+                network_id=self.network_id, genesis_hash=self.genesis_hash,
                 on_message=self.on_message,
                 control_messages_per_second=self.control_messages_per_second,
                 control_message_burst=self.control_message_burst,
@@ -383,7 +394,8 @@ class PeerManager:
             finally:
                 self._application_workers_started.discard(peer)
                 self._peers.discard(peer)
-                if self.on_peer_disconnected is not None:
+                # Shutdown must not trigger service callbacks that schedule new network work.
+                if self.on_peer_disconnected is not None and not self._closing:
                     try:
                         result = self.on_peer_disconnected(peer)
                         if asyncio.iscoroutine(result):
@@ -508,18 +520,38 @@ class PeerManager:
         if dial_tasks:
             await asyncio.gather(*dial_tasks, return_exceptions=True)
         await self._outbound_connects_complete.wait()
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
+        # Stop accepting new peers now, but defer wait_closed(): asyncio's
+        # server wait may include active accepted connections. Those sessions
+        # must be closed and joined below before waiting for the listener.
+        server = self._server
+        if server is not None:
+            server.close()
             self._server = None
         # Stop queue admission and release queued payloads before peer shutdown.
         for queue in tuple(self._application_queues.values()):
             queue.close()
         peers = tuple(self._peers)
-        await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
+        # Close transports synchronously, then cancel retained session tasks
+        # before awaiting any shielded peer teardown. A session may be inside
+        # an application callback that ignores socket closure; waiting for
+        # peer.close() first would let that callback stall manager shutdown.
+        for peer in peers:
+            writer = getattr(peer, "writer", None)
+            close_writer = getattr(writer, "close", None)
+            if callable(close_writer):
+                try:
+                    close_writer()
+                except Exception as close_error:
+                    self._background_errors.append(close_error)
         tasks = tuple(self._tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        # Session finally-blocks normally finish peer teardown; this second
+        # pass also covers peers whose session task already exited.
+        await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
         worker_tasks = tuple(self._application_worker_tasks.values())
         for task in worker_tasks:
             task.cancel()
@@ -527,3 +559,5 @@ class PeerManager:
             await asyncio.gather(*worker_tasks, return_exceptions=True)
         self._application_worker_tasks.clear()
         self._peers.clear()
+        if server is not None:
+            await server.wait_closed()

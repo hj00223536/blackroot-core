@@ -9,6 +9,7 @@ from src.blackroot_consensus import block_subsidy, check_proof_of_work, decode_c
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_inventory import decode_inventory, INV_TYPE_BLOCK
 from src.blackroot_p2p_manager import PeerManager
+from src.blackroot_p2p_headers import encode_headers
 from src.blackroot_p2p_service import P2PSyncService
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_utxo_db import UTXOStore
@@ -61,6 +62,9 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             self.fork_two.header.hash: self.fork_two.serialize(),
         }
         self.served = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
+        self.allow_serve = {"source-a": asyncio.Event(), "source-b": asyncio.Event()}
+        for event in self.allow_serve.values():
+            event.set()
         self.served_blocks = set()
         self.remote_managers = []
 
@@ -72,6 +76,7 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
                     for item in decode_inventory(payload):
                         if item.kind == INV_TYPE_BLOCK and item.item_hash in self.blocks:
                             self.served[source_name].set()
+                            await self.allow_serve[source_name].wait()
                             self.served_blocks.add(item.item_hash)
                             await peer.send("block", self.blocks[item.item_hash])
                 return handler
@@ -96,6 +101,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
             handshake_timeout=2,
             idle_timeout=5,
         )
+        # Install the sync service before opening sockets so every new
+        # PeerConnection receives the real header-validation dispatcher.
         self.service = P2PSyncService(
             self.central, self.chain, self.store, protocol_version=1
         )
@@ -114,11 +121,38 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(wait_handshakes(), timeout=3)
 
     async def asyncTearDown(self):
-        await self.central.close()
-        for manager in self.remote_managers:
-            await manager.close()
+        # Bound each shutdown independently so CI identifies which manager
+        # fails to drain instead of hanging the entire test process.
+        try:
+            await asyncio.wait_for(self.central.close(), timeout=5)
+        finally:
+            for index, manager in enumerate(self.remote_managers):
+                try:
+                    await asyncio.wait_for(manager.close(), timeout=5)
+                except asyncio.TimeoutError as exc:
+                    def describe_task(task):
+                        frames = task.get_stack()
+                        return {
+                            "name": task.get_name(),
+                            "done": task.done(),
+                            "stack": [
+                                f"{frame.f_code.co_filename}:{frame.f_lineno}:{frame.f_code.co_name}"
+                                for frame in frames
+                            ],
+                        }
+
+                    close_task = manager._close_task
+                    raise AssertionError(
+                        f"remote manager {index} shutdown timed out; "
+                        f"peers={manager.peer_count}; "
+                        f"session_tasks={[describe_task(task) for task in manager._tasks]}; "
+                        f"close_task={describe_task(close_task) if close_task else None}; "
+                        f"server_serving={manager.listening}"
+                    ) from exc
 
     async def test_disconnect_reassigns_fork_bodies_to_surviving_peer(self):
+        for event in self.allow_serve.values():
+            event.clear()
         assignments = await self.service.reorg.request_missing_bodies(
             self.service._peers()
         )
@@ -138,6 +172,8 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
         await asyncio.wait_for(wait_for_reassignment(), timeout=3)
+        surviving_source = self.peer_names[surviving_peer]
+        self.allow_serve[surviving_source].set()
 
         async def wait_for_reorg():
             while self.store.tip() != (2, self.fork_two.header.hash):
@@ -234,6 +270,111 @@ class P2PServiceReorganizationLoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.tip(), (2, self.fork_two.header.hash))
         self.assertEqual(self.service.reorg.pool.pending_hashes, ())
         self.assertEqual(self.service.reorg._requested_at, {})
+
+
+    async def test_tcp_rejects_invalid_header_without_mutating_chain_or_utxos(self):
+        original_tip = self.store.tip()
+        original_best_hash = self.chain.best_hash
+        original_nodes = self.chain.nodes
+        with self.store._connection_scope() as db:
+            original_utxos = db.execute(
+                "SELECT txid, output_index, value, script_pubkey, created_height, "
+                "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
+            ).fetchall()
+
+        # Use a structurally valid header with deliberately invalid proof of work.
+        invalid_header = None
+        for nonce in range(100):
+            candidate = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("ab" * 32), 5, BITS, nonce
+            )
+            if not check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                invalid_header = candidate
+                break
+        self.assertIsNotNone(invalid_header)
+
+        target_peer = next(
+            peer for peer, source in self.peer_names.items() if source == "source-a"
+        )
+        remote_peer = self.remote_managers[0].peers[0]
+        await remote_peer.send("headers", encode_headers([invalid_header]))
+
+        async def wait_for_rejection():
+            while target_peer.connected:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_rejection(), timeout=3)
+        self.assertTrue(
+            next(peer for peer in self.peer_names if peer is not target_peer).connected
+        )
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.store.tip(), original_tip)
+        with self.store._connection_scope() as db:
+            restored_utxos = db.execute(
+                "SELECT txid, output_index, value, script_pubkey, created_height, "
+                "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
+            ).fetchall()
+        self.assertEqual(restored_utxos, original_utxos)
+        self.store.verify_integrity()
+
+
+    async def test_header_batch_rolls_back_valid_prefix_when_later_pow_fails(self):
+        original_nodes = self.chain.nodes
+        original_best_hash = self.chain.best_hash
+
+        valid_prefix = None
+        for nonce in range(10000):
+            candidate = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("cd" * 32), 5, BITS, nonce
+            )
+            if check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                valid_prefix = candidate
+                break
+        self.assertIsNotNone(valid_prefix)
+
+        invalid_suffix = None
+        for nonce in range(1000):
+            candidate = BlockHeader(
+                1, valid_prefix.hash, bytes.fromhex("ef" * 32), 6, BITS, nonce
+            )
+            if not check_proof_of_work(candidate.serialize(), BITS, POW_LIMIT):
+                invalid_suffix = candidate
+                break
+        self.assertIsNotNone(invalid_suffix)
+
+        with self.assertRaisesRegex(ValueError, "insufficient proof of work"):
+            self.chain.add_batch([valid_prefix, invalid_suffix])
+
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertIsNone(self.chain.node(valid_prefix.hash))
+        self.assertIsNone(self.chain.node(invalid_suffix.hash))
+
+
+    async def test_header_batch_rolls_back_when_persistence_callback_fails(self):
+        original_nodes = self.chain.nodes
+        original_best_hash = self.chain.best_hash
+        candidate = None
+        for nonce in range(10000):
+            header = BlockHeader(
+                1, self.chain.best_hash, bytes.fromhex("fa" * 32), 5, BITS, nonce
+            )
+            if check_proof_of_work(header.serialize(), BITS, POW_LIMIT):
+                candidate = header
+                break
+        self.assertIsNotNone(candidate)
+
+        def fail_persistence(chain):
+            self.assertIs(chain, self.chain)
+            raise RuntimeError("simulated durable header-store failure")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated durable header-store failure"):
+            self.chain.add_batch([candidate], on_commit=fail_persistence)
+
+        self.assertEqual(self.chain.nodes, original_nodes)
+        self.assertEqual(self.chain.best_hash, original_best_hash)
+        self.assertIsNone(self.chain.node(candidate.hash))
 
 
 if __name__ == "__main__":
