@@ -110,7 +110,8 @@ class PersistentNodeStateTests(unittest.TestCase):
 
     def test_strict_bootstrap_policy_is_enforced_by_locked_open_and_releases_lock(self):
         data_dir = self.root / "strict-locked"
-        data_dir.mkdir()
+        data_dir.mkdir(mode=0o700)
+        data_dir.chmod(0o700)
         database = data_dir / "node.sqlite"
         UTXOStore(database).add_genesis_output(
             OutPoint(bytes.fromhex("77" * 32), 0),
