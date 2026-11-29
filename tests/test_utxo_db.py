@@ -1075,7 +1075,7 @@ store.apply(tx)
         before_tip = self.store.tip()
         before_count = self.store.count()
         with self.assertRaisesRegex(
-            RuntimeError, "undo-spent records do not cover every block input"
+            RuntimeError, "persisted block undo-spent records are missing historical inputs"
         ):
             self.store.verify_integrity()
         with self.assertRaisesRegex(
@@ -2568,7 +2568,7 @@ store.apply(tx)
                 (coinbase.txid,),
             )
         with self.assertRaisesRegex(
-            RuntimeError, "persisted UTXO output index is absent from its active transaction"
+            RuntimeError, "persisted live UTXO set is missing or contains unexpected active-chain outputs"
         ):
             self.store.verify_integrity()
 
@@ -2596,7 +2596,7 @@ store.apply(tx)
                 (coinbase.txid, b"forged-output"),
             )
         with self.assertRaisesRegex(
-            RuntimeError, "live UTXO set is missing or contains unexpected active-chain outputs"
+            RuntimeError, "persisted UTXO output index is absent from its active transaction"
         ):
             self.store.verify_integrity()
 
