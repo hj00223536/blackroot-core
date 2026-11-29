@@ -50,6 +50,7 @@ class TestnetConfigTests(unittest.TestCase):
         self.assertEqual(manager.max_peers, 4)
         self.assertEqual(manager.network_id, hashlib.sha256(settings.network_id.encode("utf-8")).digest())
         self.assertEqual(manager.genesis_hash, settings.genesis_hash)
+        self.assertTrue(manager.loopback_only)
 
     def test_protocol_version_and_payload_respect_p2p_bounds(self):
         with self.assertRaisesRegex(ValueError, "positive int32"):
