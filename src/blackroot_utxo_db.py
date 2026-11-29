@@ -464,7 +464,7 @@ class UTXOStore:
                 if prev_hash != expected_parent:
                     raise RuntimeError("UTXO active block parent linkage is corrupt")
                 if len(bytes(stored_header)) != 80:
-                    raise RuntimeError("persisted active block header must be exactly 80 bytes")
+                    raise RuntimeError("persisted active block header does not match the required 80-byte encoding")
                 tx_rows = db.execute(
                     "SELECT position, txid, raw_transaction FROM block_transactions "
                     "WHERE height=? ORDER BY position",
@@ -472,6 +472,9 @@ class UTXOStore:
                 ).fetchall()
                 if len(tx_rows) != tx_count:
                     raise RuntimeError("UTXO active block transaction count is inconsistent")
+                # Validate individual transaction records first so corruption
+                # is reported at the narrowest stored-record boundary rather
+                # than being obscured by aggregate block reconstruction.
                 from .blackroot_transactions import compact_size
                 try:
                     reconstructed = Block.deserialize(
