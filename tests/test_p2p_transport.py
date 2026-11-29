@@ -440,8 +440,11 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_data(
             MAGIC + b"version" + bytes(5) + struct.pack("<I", 291) + bytes(4)
         )
+        peer = PeerConnection(
+            reader, FakeWriter(), magic=MAGIC, local_version=version(101)
+        )
         with self.assertRaisesRegex(PeerProtocolError, "version payload exceeds"):
-            await self.peer._read_message()
+            await peer._read_message()
         self.assertEqual(len(reader._buffer), 0)
 
     async def test_rejects_wrong_control_payload_length_before_reading_body(self):
