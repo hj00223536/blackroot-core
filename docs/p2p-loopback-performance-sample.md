@@ -33,3 +33,25 @@ Both Python jobs completed the full unit-test suite successfully (822 tests each
 The sample demonstrates that the loopback message path delivered the expected 48 messages per job and that receive reservations were visible during callback dispatch and released after dispatch. It does not establish a safe peer count, throughput target, memory ceiling, rate limit, or mainnet readiness.
 
 Any future capacity study should vary concurrency, peer count, message mix, consumer delay, and duration under a documented target environment, while retaining loopback-only scope until separately reviewed.
+
+## Concurrent multi-peer loopback observation
+
+A separate informational sample was added in `tests/test_p2p_multi_peer_load.py`. It starts one server and four independent client managers over TCP loopback (`127.0.0.1)), sends one 4,096-byte payload from each client, and deliberately holds all four receive handlers open together so the receive-reservation peak is observable. It also records Python `tracemalloc` and asyncio task observations. This is a single short sample, not a sustained-load test.
+
+Source: PR #11 checks, workflow run [46274890728](https://github.com/hj00223536/blackroot-core/actions/runs/46274890728), Python 3.13 job [141383802210](https://github.com/hj00223536/blackroot-core/actions/runs/46274890728/job/141383802210), GitHub-hosted Ubuntu 26.04 runner. The raw test log recorded:
+
+| Observation | Value |
+|---|---:|
+| Concurrent peers | 4 |
+| Payload per peer | 4,096 bytes |
+| Concurrent messages received | 4 |
+| Peak node receive reservations | 4 items / 49,248 bytes |
+| Python traced current bytes | 21,760,966 |
+| Python traced peak bytes | 26,863,502 |
+| Traced current-byte delta from baseline | 98,902 |
+| Observed asyncio task-count peak | 9 |
+| Connect-and-send elapsed seconds | 0.008117 |
+
+The receive charge is consistent with the test's accounting formula: 24-byte frame header plus three times the payload length per peer, or 12,312 bytes per peer and 49,248 bytes across four peers. All four send-side node reservations returned to zero before the sample completed; all receive reservations were also asserted to return to zero after the handlers were released.
+
+The Python 3.13 full-suite job reported 823 tests passing. These measurements are observations from one CI run and one workload shape. The elapsed time is not a latency/throughput benchmark, the traced-memory values include the test process and tracing context, and the task count is an observed peak rather than a configured cap. They do not establish an Internet capacity estimate, production peer limit, memory budget, DoS resistance, or launch readiness.
