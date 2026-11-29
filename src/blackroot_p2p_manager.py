@@ -394,7 +394,8 @@ class PeerManager:
             finally:
                 self._application_workers_started.discard(peer)
                 self._peers.discard(peer)
-                if self.on_peer_disconnected is not None:
+                # Shutdown must not trigger service callbacks that schedule new network work.
+                if self.on_peer_disconnected is not None and not self._closing:
                     try:
                         result = self.on_peer_disconnected(peer)
                         if asyncio.iscoroutine(result):
