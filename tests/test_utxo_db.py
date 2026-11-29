@@ -44,8 +44,8 @@ class UTXOStoreTests(unittest.TestCase):
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), height.to_bytes(2, "little")),),
-            (TxOutput(block_subsidy(0), b"miner"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
+            (TxOutput(block_subsidy(0), b"miner"),)
         )
         header = BlockHeader(
             1, bytes(32), merkle_root((coinbase.txid,)),
@@ -2568,7 +2568,7 @@ store.apply(tx)
                 (coinbase.txid,),
             )
         with self.assertRaisesRegex(
-            RuntimeError, "live UTXO set is missing or contains unexpected active-chain outputs"
+            RuntimeError, "persisted UTXO output index is absent from its active transaction"
         ):
             self.store.verify_integrity()
 
@@ -2760,7 +2760,7 @@ store.apply(tx)
             coinbase = Transaction(
                 1,
                 (TxInput(OutPoint(bytes(32), COINBASE_INDEX), height.to_bytes(2, "little")),),
-                (TxOutput(block_subsidy(height) + fee, b"replay-miner-output"),),
+                (TxOutput(block_subsidy(height) + fee, locking_script if height == 1 else b"replay-miner-output"),),
             )
             all_transactions = (coinbase, *transactions)
             header = BlockHeader(
