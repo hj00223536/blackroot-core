@@ -475,6 +475,18 @@ class UTXOStore:
                 # Validate individual transaction records first so corruption
                 # is reported at the narrowest stored-record boundary rather
                 # than being obscured by aggregate block reconstruction.
+                for expected_position, (position, txid, raw_transaction) in enumerate(tx_rows):
+                    if position != expected_position:
+                        raise RuntimeError("UTXO transaction positions are not contiguous")
+                    try:
+                        tx = Transaction.deserialize(bytes(raw_transaction))
+                    except (TypeError, ValueError) as exc:
+                        raise RuntimeError("stored active transaction is malformed") from exc
+                    if tx.txid != bytes(txid):
+                        raise RuntimeError("stored active transaction ID does not match its bytes")
+                    if tx.txid in active_transactions:
+                        raise RuntimeError("duplicate transaction ID in active transaction history")
+                    active_transactions[tx.txid] = (height, position, tx)
                 from .blackroot_transactions import compact_size
                 try:
                     reconstructed = Block.deserialize(
@@ -497,18 +509,6 @@ class UTXOStore:
                     or any(is_coinbase(tx) for tx in reconstructed.transactions[1:])
                 ):
                     raise RuntimeError("persisted active block coinbase position is invalid")
-                for expected_position, (position, txid, raw_transaction) in enumerate(tx_rows):
-                    if position != expected_position:
-                        raise RuntimeError("UTXO transaction positions are not contiguous")
-                    try:
-                        tx = Transaction.deserialize(bytes(raw_transaction))
-                    except (TypeError, ValueError) as exc:
-                        raise RuntimeError("stored active transaction is malformed") from exc
-                    if tx.txid != bytes(txid):
-                        raise RuntimeError("stored active transaction ID does not match its bytes")
-                    if tx.txid in active_transactions:
-                        raise RuntimeError("duplicate transaction ID in active transaction history")
-                    active_transactions[tx.txid] = (height, position, tx)
                 expected_created: set[tuple[bytes, int]] = set()
                 for _position, txid, _raw in tx_rows:
                     tx = active_transactions[bytes(txid)][2]
