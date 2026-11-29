@@ -59,6 +59,42 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.runtime.close()
 
+    async def test_runtime_rejects_protocol_version_mismatched_with_peer_manager(self):
+        manager = PeerManager(
+            magic=MAGIC,
+            local_version=VersionMessage(
+                2, 0, 1_800_000_000, 303, 0, "/blackroot:runtime-mismatch/"
+            ),
+            max_peers=2,
+            handshake_timeout=1,
+            idle_timeout=2,
+        )
+        try:
+            with self.assertRaisesRegex(
+                ValueError,
+                "must match the peer manager's local protocol version",
+            ):
+                BlackrootNodeRuntime(
+                    self.state,
+                    manager,
+                    protocol_version=1,
+                    adjusted_time=self.state.headers.adjusted_time_provider,
+                )
+        finally:
+            await manager.close()
+
+    async def test_runtime_rejects_invalid_protocol_version(self):
+        for invalid in (0, -1, True, "1"):
+            with self.subTest(protocol_version=invalid), self.assertRaisesRegex(
+                ValueError, "protocol_version must be a positive integer"
+            ):
+                BlackrootNodeRuntime(
+                    self.state,
+                    self.runtime.manager,
+                    protocol_version=invalid,
+                    adjusted_time=self.state.headers.adjusted_time_provider,
+                )
+
     async def test_runtime_can_require_exclusive_data_directory_lock(self):
         self.assertFalse(self.state.data_directory_locked)
         with self.assertRaisesRegex(RuntimeError, "requires persistent state holding the data-directory lock"):
