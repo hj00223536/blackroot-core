@@ -576,7 +576,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
             r_value, s_value = utils.decode_dss_signature(der)
             if s_value > N // 2:
                 s_value = N - s_value
-            signature = utils.encode_dss_signature(r_value, s_value) + b"\\x01"
+            signature = utils.encode_dss_signature(r_value, s_value) + bytes.fromhex("01")
             spend = Transaction(
                 1,
                 (TxInput(funding, _push(signature) + _push(pubkey)),),
