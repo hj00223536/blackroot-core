@@ -6,6 +6,7 @@ discovery, encryption, cryptographic identity, or production anti-Sybil policy.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import math
 import inspect
 import secrets
@@ -36,6 +37,7 @@ class PeerManager:
         min_protocol_version: int = 1,
         network_id: bytes | None = None,
         genesis_hash: bytes | None = None,
+        loopback_only: bool = False,
         on_message: MessageHandler | None = None,
         on_peer_message_factory: Callable[[PeerConnection], MessageHandler] | None = None,
         on_peer_error: Callable[[Exception], object] | None = None,
@@ -128,6 +130,8 @@ class PeerManager:
         self.connect_timeout = connect_timeout
         self.handshake_timeout = handshake_timeout
         self.idle_timeout = idle_timeout
+        if not isinstance(loopback_only, bool):
+            raise ValueError("loopback_only must be a boolean")
         if (network_id is None) != (genesis_hash is None):
             raise ValueError("network_id and genesis_hash must be configured together")
         if network_id is not None and (not isinstance(network_id, bytes) or len(network_id) != 32):
@@ -136,6 +140,7 @@ class PeerManager:
             raise ValueError("genesis_hash must be exactly 32 bytes")
         self.network_id = network_id
         self.genesis_hash = genesis_hash
+        self.loopback_only = loopback_only
         self.min_protocol_version = min_protocol_version
         self.control_messages_per_second = control_messages_per_second
         self.control_message_burst = control_message_burst
@@ -405,6 +410,15 @@ class PeerManager:
 
     async def start_server(self, host: str = "127.0.0.1", port: int = 0) -> tuple:
         """Start one inbound listener; serialize startup against close and peers."""
+        if self.loopback_only:
+            if not isinstance(host, str) or not host:
+                raise ValueError("listener host must be a literal loopback IP address")
+            try:
+                bind_address = ipaddress.ip_address(host)
+            except ValueError as exc:
+                raise ValueError("listener host must be a literal loopback IP address") from exc
+            if not bind_address.is_loopback:
+                raise ValueError("peer listener may bind only to loopback")
         if self._closing:
             raise RuntimeError("peer manager is closing")
         if self._server is not None or self._server_starting:
