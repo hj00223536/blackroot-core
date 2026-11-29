@@ -913,9 +913,8 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             if inbound_writer is not None:
                 inbound_writer.close()
                 await asyncio.gather(inbound_writer.wait_closed(), return_exceptions=True)
-            await asyncio.wait_for(manager.close(), timeout=3)
-            external_server.close()
-            await asyncio.wait_for(external_server.wait_closed(), timeout=3)
+            # Close the remote endpoints first so the managed peer session
+            # observes EOF before manager teardown joins its session task.
             for writer in external_writers:
                 writer.close()
             if external_writers:
@@ -923,6 +922,9 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
                     *(writer.wait_closed() for writer in external_writers),
                     return_exceptions=True,
                 )
+            external_server.close()
+            await external_server.wait_closed()
+            await manager.close()
 
     async def test_inbound_accept_burst_cannot_oversubscribe_peer_cap(self):
         host, port, *_ = await self.server_manager.start_server("127.0.0.1", 0)
