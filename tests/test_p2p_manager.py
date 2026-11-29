@@ -1274,6 +1274,50 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(reported[0], RuntimeError)
         self.assertEqual(len(self.server_manager.background_errors), 1)
 
+    async def test_error_callback_awaits_future_results(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        loop = asyncio.get_running_loop()
+        callback_result = loop.create_future()
+        callback_started = asyncio.Event()
+
+        def on_error(error):
+            callback_started.set()
+            return callback_result
+
+        manager.on_peer_error = on_error
+        reporting = asyncio.create_task(manager._report_error(RuntimeError("peer")))
+        await asyncio.wait_for(callback_started.wait(), timeout=1)
+        self.assertFalse(reporting.done())
+        callback_result.set_result(None)
+        await asyncio.wait_for(reporting, timeout=1)
+
+    async def test_disconnect_callback_awaits_future_results(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        loop = asyncio.get_running_loop()
+        callback_result = loop.create_future()
+        callback_started = asyncio.Event()
+
+        class Peer:
+            async def run(self):
+                return None
+
+            async def close(self):
+                return None
+
+        def on_disconnected(peer):
+            callback_started.set()
+            return callback_result
+
+        manager.on_peer_disconnected = on_disconnected
+        peer = Peer()
+        manager._peers.add(peer)
+        session = asyncio.create_task(manager._run_peer(peer))
+        await asyncio.wait_for(callback_started.wait(), timeout=1)
+        self.assertFalse(session.done())
+        callback_result.set_result(None)
+        await asyncio.wait_for(session, timeout=1)
+        self.assertEqual(manager.peer_count, 0)
+
     async def test_callback_failures_do_not_skip_peer_cleanup(self):
         class FailingPeer:
             closed = False
