@@ -68,3 +68,28 @@ rather than using the CLI must start the loop themselves and stop it through
 does not add a maximum attempt count, exponential backoff, peer scoring, or
 production peer discovery. The CLI remains loopback-only and is not a public
 Mainnet launcher.
+
+## Optional aggregate send/receive resource budgets
+
+`PeerManager` can apply caller-supplied peer and node `ResourceBudget` pairs
+to outbound sends and inbound payload ownership. Send accounting is enabled
+only when both `send_node_budget` and `send_peer_budget_factory` are supplied;
+receive accounting is enabled only when both receive counterparts are supplied.
+These settings are opt-in and have no implicit manager-wide defaults.
+
+When send budgets are enabled, each send reserves one item and the complete
+wire-frame byte charge before encoding and before waiting for the peer's send
+lock. The reservation remains held through `drain()` and is released on
+completion or cancellation/failure cleanup. A write interrupted after handing
+data to the stream closes that peer before releasing the reservation.
+
+Budget values are supplied by the embedding application. They are local to
+the process/event loop and do not bound unrelated allocations, kernel socket
+buffers, CPU work, or other processes. With budgets omitted, the send lock
+serializes writes but does not provide a bounded pending-send queue. Do not
+treat this opt-in mechanism as a production resource policy or choose values
+without workload measurements and an independently reviewed deployment profile.
+
+Current regression tests include cancellation of a send waiting for the lock
+and verify that its reservation is released without releasing the in-flight
+send's reservation.
