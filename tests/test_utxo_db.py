@@ -44,7 +44,7 @@ class UTXOStoreTests(unittest.TestCase):
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"ab"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), height.to_bytes(2, "little")),),
             (TxOutput(block_subsidy(0), b"miner"),),
         )
         header = BlockHeader(
@@ -68,7 +68,7 @@ class UTXOStoreTests(unittest.TestCase):
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes([1, 1])),),
             (TxOutput(block_subsidy(0), b"miner"),),
         )
         header = BlockHeader(
@@ -131,7 +131,7 @@ class UTXOStoreTests(unittest.TestCase):
         if s_value > N // 2:
             s_value = N - s_value
         der_signature = utils.encode_dss_signature(r_value, s_value)
-        signature = der_signature + b"\\x01"
+        signature = der_signature + bytes([1])
         signed_input = TxInput(spend_funding, _push(signature) + _push(pubkey))
         invalid_signature = bytearray(signed_input.script_sig)
         invalid_signature[5] ^= 1
@@ -140,7 +140,7 @@ class UTXOStoreTests(unittest.TestCase):
         )
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x02"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes([1, 2])),),
             (TxOutput(block_subsidy(1) + 100, b"miner"),),
         )
         candidate = block(genesis.header.hash, 2, (coinbase, invalid_spend))
@@ -2537,7 +2537,7 @@ store.apply(tx)
 
         with _managed_sqlite(self.db_path) as db:
             db.execute(
-                "UPDATE utxos SET value=value-1 WHERE txid=? AND output_index=0",
+                "UPDATE utxos SET value=value+1 WHERE txid=? AND output_index=0",
                 (coinbase.txid,),
             )
 
