@@ -533,10 +533,13 @@ class PeerManager:
         # an application callback that ignores socket closure; waiting for
         # peer.close() first would let that callback stall manager shutdown.
         for peer in peers:
-            try:
-                peer.writer.close()
-            except Exception as close_error:
-                self._background_errors.append(close_error)
+            writer = getattr(peer, "writer", None)
+            close_writer = getattr(writer, "close", None)
+            if callable(close_writer):
+                try:
+                    close_writer()
+                except Exception as close_error:
+                    self._background_errors.append(close_error)
         tasks = tuple(self._tasks)
         for task in tasks:
             if not task.done():
