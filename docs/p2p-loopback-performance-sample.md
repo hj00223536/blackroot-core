@@ -36,7 +36,7 @@ Any future capacity study should vary concurrency, peer count, message mix, cons
 
 ## Concurrent multi-peer loopback observation
 
-A separate informational sample was added in `tests/test_p2p_multi_peer_load.py`. It starts one server and four independent client managers over TCP loopback (`127.0.0.1)), sends one 4,096-byte payload from each client, and deliberately holds all four receive handlers open together so the receive-reservation peak is observable. It also records Python `tracemalloc` and asyncio task observations. This is a single short sample, not a sustained-load test.
+A separate informational sample was added in `tests/test_p2p_multi_peer_load.py`. It starts one server and four independent client managers over TCP loopback (`127.0.0.1`), sends one 4,096-byte payload from each client, and deliberately holds all four receive handlers open together so the receive-reservation peak is observable. It also records Python `tracemalloc` and asyncio task observations. This is a single short sample, not a sustained-load test.
 
 Source: PR #11 checks, workflow run [46274890728](https://github.com/hj00223536/blackroot-core/actions/runs/46274890728), Python 3.13 job [141383802210](https://github.com/hj00223536/blackroot-core/actions/runs/46274890728/job/141383802210), GitHub-hosted Ubuntu 26.04 runner. The raw test log recorded:
 
