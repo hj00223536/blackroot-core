@@ -403,7 +403,7 @@ class PeerManager:
                 if self.on_peer_disconnected is not None and not self._closing:
                     try:
                         result = self.on_peer_disconnected(peer)
-                        if asyncio.iscoroutine(result):
+                        if inspect.isawaitable(result):
                             await result
                     except Exception as callback_error:
                         self._background_errors.append(callback_error)
