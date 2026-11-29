@@ -661,6 +661,85 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             outbound.handshake.local_version.nonce,
         )
 
+    async def test_loopback_message_roundtrip_releases_peer_and_node_budgets(self):
+        received = []
+        received_event = asyncio.Event()
+        server_send_peers = []
+        server_receive_peers = []
+        client_send_peers = []
+        client_receive_peers = []
+
+        def make_peer_budget(collection, name):
+            def factory():
+                budget = ResourceBudget(max_items=8, max_bytes=4096, name=name)
+                collection.append(budget)
+                return budget
+            return factory
+
+        server_send_node = ResourceBudget(max_items=16, max_bytes=8192, name="server-send-node")
+        server_receive_node = ResourceBudget(max_items=16, max_bytes=8192, name="server-receive-node")
+        client_send_node = ResourceBudget(max_items=16, max_bytes=8192, name="client-send-node")
+        client_receive_node = ResourceBudget(max_items=16, max_bytes=8192, name="client-receive-node")
+
+        def on_server_message(command, payload):
+            received.append((command, payload))
+            received_event.set()
+
+        server = PeerManager(
+            magic=MAGIC, local_version=version(), loopback_only=True,
+            handshake_timeout=1, idle_timeout=5,
+            on_message=on_server_message,
+            send_node_budget=server_send_node,
+            send_peer_budget_factory=make_peer_budget(server_send_peers, "server-send-peer"),
+            receive_node_budget=server_receive_node,
+            receive_peer_budget_factory=make_peer_budget(server_receive_peers, "server-receive-peer"),
+        )
+        client = PeerManager(
+            magic=MAGIC, local_version=version(), loopback_only=True,
+            handshake_timeout=1, idle_timeout=5,
+            send_node_budget=client_send_node,
+            send_peer_budget_factory=make_peer_budget(client_send_peers, "client-send-peer"),
+            receive_node_budget=client_receive_node,
+            receive_peer_budget_factory=make_peer_budget(client_receive_peers, "client-receive-peer"),
+        )
+        try:
+            host, port, *_ = await server.start_server("127.0.0.1", 0)
+            outbound = await client.connect(host, port)
+
+            async def wait_connected():
+                while not (outbound.connected and server.peer_count == 1):
+                    await asyncio.sleep(0.005)
+
+            await asyncio.wait_for(wait_connected(), timeout=2)
+            payload = b"loopback-resource-accounting"
+            await outbound.send("tx", payload)
+            await asyncio.wait_for(received_event.wait(), timeout=2)
+            self.assertEqual(received, [("tx", payload)])
+
+            async def wait_released():
+                budgets = (
+                    server_send_node, server_receive_node,
+                    client_send_node, client_receive_node,
+                    *server_send_peers, *server_receive_peers,
+                    *client_send_peers, *client_receive_peers,
+                )
+                while any(budget.items_in_use or budget.bytes_in_use for budget in budgets):
+                    await asyncio.sleep(0.005)
+
+            await asyncio.wait_for(wait_released(), timeout=2)
+            for budget in (
+                server_send_node, server_receive_node,
+                client_send_node, client_receive_node,
+                *server_send_peers, *server_receive_peers,
+                *client_send_peers, *client_receive_peers,
+            ):
+                self.assertEqual((budget.items_in_use, budget.bytes_in_use), (0, 0))
+            self.assertEqual(server.peer_count, 1)
+            self.assertEqual(client.peer_count, 1)
+        finally:
+            await client.close()
+            await server.close()
+
     async def test_identity_bound_managers_complete_v2_handshake_on_loopback(self):
         network_id = bytes.fromhex("11" * 32)
         genesis_hash = bytes.fromhex("22" * 32)
