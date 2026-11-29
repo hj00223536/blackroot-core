@@ -113,7 +113,7 @@ class UTXOStoreTests(unittest.TestCase):
 
         genesis_coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"genesis-miner"),),
         )
         genesis = block(bytes(32), 1, (genesis_coinbase,))
@@ -357,7 +357,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"miner"),),
         )
         block = Block(
@@ -561,7 +561,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"genesis-miner"),),
         )
         header = BlockHeader(
@@ -879,7 +879,7 @@ store.apply(tx)
             db.execute("PRAGMA ignore_check_constraints = ON")
             db.execute(
                 "UPDATE utxos SET txid=? WHERE txid=? AND output_index=?",
-                (b"\\x01", self.funding.txid, self.funding.index),
+                (bytes.fromhex("01"), self.funding.txid, self.funding.index),
             )
 
         with self.assertRaisesRegex(
@@ -921,7 +921,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"active-miner-script"),),
         )
         header = BlockHeader(
@@ -968,7 +968,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"undo-audit-miner"),),
         )
         header = BlockHeader(
@@ -1034,7 +1034,7 @@ store.apply(tx)
             r_value, s_value = utils.decode_dss_signature(der)
             if s_value > N // 2:
                 s_value = N - s_value
-            signature = utils.encode_dss_signature(r_value, s_value) + b"\\x01"
+            signature = utils.encode_dss_signature(r_value, s_value) + bytes.fromhex("01")
             return Transaction(
                 1, (TxInput(previous, _push(signature) + _push(pubkey)),), unsigned.outputs
             )
@@ -1042,7 +1042,7 @@ store.apply(tx)
         def make_block(previous_hash, height, transactions):
             coinbase = Transaction(
                 1,
-                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
                 (TxOutput(block_subsidy(height) + (100 if height == 1 else 10 if height == 2 else 0), b"miner"),),
             )
             all_transactions = (coinbase,) + tuple(transactions)
@@ -1140,7 +1140,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"miner"),),
         )
         header = BlockHeader(
@@ -1192,7 +1192,7 @@ store.apply(tx)
             rv, sv = utils.decode_dss_signature(der)
             if sv > N // 2:
                 sv = N - sv
-            sig = utils.encode_dss_signature(rv, sv) + b"\\x01"
+            sig = utils.encode_dss_signature(rv, sv) + bytes.fromhex("01")
             return Transaction(
                 1, (TxInput(previous, _push(sig) + _push(pubkey)),), unsigned.outputs
             )
@@ -1201,7 +1201,7 @@ store.apply(tx)
         second = signed_spend(OutPoint(first.txid, 0), 800)
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0) + 100, b"miner"),),
         )
         transactions = (coinbase, first, second)
@@ -2133,7 +2133,7 @@ store.apply(tx)
             r_value, s_value = utils.decode_dss_signature(der)
             if s_value > N // 2:
                 s_value = N - s_value
-            signature = utils.encode_dss_signature(r_value, s_value) + b"\\x01"
+            signature = utils.encode_dss_signature(r_value, s_value) + bytes.fromhex("01")
             return Transaction(
                 1, (TxInput(previous, _push(signature) + _push(pubkey)),), unsigned.outputs
             )
@@ -2142,7 +2142,7 @@ store.apply(tx)
             fee = 100 if height == 1 else 10 if height == 2 else 0
             coinbase = Transaction(
                 1,
-                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
                 (TxOutput(block_subsidy(height) + fee, b"miner"),),
             )
             all_transactions = (coinbase,) + tuple(transactions)
@@ -2229,7 +2229,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-order-guard"),),
         )
         header = BlockHeader(
@@ -2274,7 +2274,7 @@ store.apply(tx)
 
         genesis_coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-count-genesis"),),
         )
         genesis_header = BlockHeader(
@@ -2295,7 +2295,7 @@ store.apply(tx)
         from src.blackroot_script import N
         if s_value > N // 2:
             s_value = N - s_value
-        signature = utils.encode_dss_signature(r_value, s_value) + b"\\x01"
+        signature = utils.encode_dss_signature(r_value, s_value) + bytes.fromhex("01")
         spend = Transaction(
             1,
             (TxInput(funding, _push(signature) + _push(pubkey)),),
@@ -2303,7 +2303,7 @@ store.apply(tx)
         )
         next_coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x02"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0102")),),
             (TxOutput(block_subsidy(1) + 100, b"disconnect-count-miner"),),
         )
         next_header = BlockHeader(
@@ -2350,7 +2350,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-guard"),),
         )
         header = BlockHeader(
@@ -2386,7 +2386,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-spent-guard"),),
         )
         header = BlockHeader(
@@ -2420,7 +2420,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-merkle-guard"),),
         )
         header = BlockHeader(
@@ -2463,7 +2463,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"disconnect-header-length-guard"),),
         )
         header = BlockHeader(
@@ -2499,7 +2499,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"integrity-header-length-guard"),),
         )
         header = BlockHeader(
@@ -2526,7 +2526,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"integrity-live-utxo-value"),),
         )
         header = BlockHeader(
@@ -2554,7 +2554,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"missing-live-utxo"),),
         )
         header = BlockHeader(
@@ -2581,7 +2581,7 @@ store.apply(tx)
 
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(0), b"unexpected-live-utxo"),),
         )
         header = BlockHeader(
@@ -2627,7 +2627,7 @@ store.apply(tx)
         bits = 0x207fffff
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(0, b"replay-genesis-output"),),
         )
         root = merkle_root((coinbase.txid,))
@@ -2671,7 +2671,7 @@ store.apply(tx)
         )
         coinbase = Transaction(
             1,
-            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), b"\\x01\\x01"),),
+            (TxInput(OutPoint(bytes(32), COINBASE_INDEX), bytes.fromhex("0101")),),
             (TxOutput(block_subsidy(1), b"replay-miner-output"),),
         )
         header = BlockHeader(
