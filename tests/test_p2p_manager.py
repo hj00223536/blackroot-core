@@ -714,7 +714,7 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             payload = b"loopback-resource-accounting"
             await outbound.send("tx", payload)
             await asyncio.wait_for(received_event.wait(), timeout=2)
-            self.assertEqual(received, [("ping", payload)])
+            self.assertEqual(received, [("tx", payload)])
 
             async def wait_released():
                 budgets = (
