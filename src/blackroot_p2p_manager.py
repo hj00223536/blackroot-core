@@ -369,7 +369,7 @@ class PeerManager:
         if self.on_peer_error is None:
             return
         result = self.on_peer_error(error)
-        if asyncio.iscoroutine(result):
+        if inspect.isawaitable(result):
             await result
 
     async def _run_peer(self, peer: PeerConnection) -> None:
