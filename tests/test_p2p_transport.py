@@ -679,5 +679,37 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.writer.closed)
 
 
+    async def test_send_cancellation_while_waiting_for_lock_releases_only_its_reservation(self):
+        writer = BlockingWriter()
+        peer_budget = ResourceBudget(max_items=2, max_bytes=128, name="peer-send")
+        node_budget = ResourceBudget(max_items=2, max_bytes=128, name="node-send")
+        peer = PeerConnection(
+            asyncio.StreamReader(), writer, magic=MAGIC, local_version=version(308),
+            send_resource_budgets=(peer_budget, node_budget),
+        )
+
+        first = asyncio.create_task(peer.send("ping", b"12345678"))
+        await writer.drain_started.wait()
+        second = asyncio.create_task(peer.send("ping", b"abcdefgh"))
+        await asyncio.sleep(0)
+
+        self.assertEqual((peer_budget.items_in_use, peer_budget.bytes_in_use), (2, 64))
+        self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use), (2, 64))
+
+        second.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await second
+
+        # The first send still owns its reservation while drain is blocked.
+        self.assertFalse(writer.closed)
+        self.assertEqual((peer_budget.items_in_use, peer_budget.bytes_in_use), (1, 32))
+        self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use), (1, 32))
+
+        writer.release_drain.set()
+        await first
+        self.assertEqual((peer_budget.items_in_use, peer_budget.bytes_in_use), (0, 0))
+        self.assertEqual((node_budget.items_in_use, node_budget.bytes_in_use), (0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
