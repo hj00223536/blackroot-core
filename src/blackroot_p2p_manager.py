@@ -520,9 +520,12 @@ class PeerManager:
         if dial_tasks:
             await asyncio.gather(*dial_tasks, return_exceptions=True)
         await self._outbound_connects_complete.wait()
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
+        # Stop accepting new peers now, but defer wait_closed(): asyncio's
+        # server wait may include active accepted connections. Those sessions
+        # must be closed and joined below before waiting for the listener.
+        server = self._server
+        if server is not None:
+            server.close()
             self._server = None
         # Stop queue admission and release queued payloads before peer shutdown.
         for queue in tuple(self._application_queues.values()):
@@ -556,3 +559,5 @@ class PeerManager:
             await asyncio.gather(*worker_tasks, return_exceptions=True)
         self._application_worker_tasks.clear()
         self._peers.clear()
+        if server is not None:
+            await server.wait_closed()
