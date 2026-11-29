@@ -289,6 +289,26 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(address[0], "127.0.0.1")
         await manager.close()
 
+    async def test_loopback_only_manager_rejects_non_loopback_outbound_dials(self):
+        manager = PeerManager(
+            magic=MAGIC, local_version=version(), loopback_only=True
+        )
+        with patch(
+            "src.blackroot_p2p_manager.asyncio.open_connection",
+            side_effect=OSError("dial attempted"),
+        ) as open_connection:
+            for host in ("0.0.0.0", "::", "192.0.2.1", "localhost"):
+                with self.subTest(host=host), self.assertRaises(ValueError):
+                    await manager.connect(host, 18444)
+            self.assertEqual(open_connection.call_count, 0)
+
+            with self.assertRaisesRegex(OSError, "dial attempted"):
+                await manager.connect("127.0.0.1", 18444)
+            open_connection.assert_called_once_with("127.0.0.1", 18444)
+
+        self.assertEqual(manager._outbound_reservations, 0)
+        await manager.close()
+
     async def test_listener_startup_finishing_after_close_is_closed(self):
         manager = PeerManager(magic=MAGIC, local_version=version())
         started = asyncio.Event()
