@@ -277,6 +277,18 @@ class PeerManagerConfigurationTests(unittest.TestCase):
 
 
 class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_loopback_only_listener_rejects_non_loopback_bind_targets(self):
+        manager = PeerManager(
+            magic=MAGIC, local_version=version(), loopback_only=True
+        )
+        for host in ("0.0.0.0", "::", "192.0.2.1", "localhost"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                await manager.start_server(host, 0)
+        self.assertFalse(manager.listening)
+        address = await manager.start_server("127.0.0.1", 0)
+        self.assertEqual(address[0], "127.0.0.1")
+        await manager.close()
+
     async def test_listener_startup_finishing_after_close_is_closed(self):
         manager = PeerManager(magic=MAGIC, local_version=version())
         started = asyncio.Event()
