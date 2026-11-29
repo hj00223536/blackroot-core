@@ -539,6 +539,10 @@ class UTXOStore:
                                 raise RuntimeError("active block spends a nonexistent earlier output")
                             if source_height < height:
                                 expected_spent.add(previous)
+                        else:
+                            # Inputs absent from active transaction history are
+                            # pre-activation bootstrap outputs and require undo.
+                            expected_spent.add(previous)
 
                 spent_rows = db.execute(
                     "SELECT txid, output_index, value, script_pubkey, created_height, "
@@ -570,7 +574,7 @@ class UTXOStore:
                 # bootstrap outputs whose source transaction is not in active
                 # block history. Otherwise disconnecting the block can silently
                 # lose a spent bootstrap output.
-                if recorded_spent != block_inputs:
+                if recorded_spent != expected_spent:
                     raise RuntimeError(
                         "persisted block undo-spent records do not cover every block input"
                     )
