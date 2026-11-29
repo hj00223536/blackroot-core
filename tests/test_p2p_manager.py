@@ -1176,6 +1176,27 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(manager._close_complete.is_set())
         self.assertEqual(manager.peer_count, 0)
 
+    async def test_manager_shutdown_does_not_schedule_disconnect_work(self):
+        manager = PeerManager(magic=MAGIC, local_version=version())
+        client = PeerManager(magic=MAGIC, local_version=version())
+        disconnected = []
+
+        async def on_disconnected(peer):
+            disconnected.append(peer)
+
+        manager.on_peer_disconnected = on_disconnected
+        host, port, *_ = await manager.start_server("127.0.0.1", 0)
+        await client.connect(host, port)
+
+        async def wait_connected():
+            while manager.peer_count != 1 or not manager.peers[0].connected:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_connected(), timeout=2)
+        await asyncio.wait_for(manager.close(), timeout=1)
+        self.assertEqual(disconnected, [])
+        await client.close()
+
     async def test_close_stops_listener_and_removes_peers(self):
         await self.server_manager.start_server("127.0.0.1", 0)
         self.assertTrue(self.server_manager.listening)
