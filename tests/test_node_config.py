@@ -191,6 +191,7 @@ class TestnetConfigTests(unittest.TestCase):
         settings = config()
         header = settings.genesis_header
         raw = {
+            "network_name": settings.network_name,
             "network_id": settings.network_id.to_hex(),
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
@@ -237,6 +238,7 @@ class TestnetConfigTests(unittest.TestCase):
         settings = config()
         header = settings.genesis_header
         raw = {
+            "network_name": settings.network_name,
             "network_id": settings.network_id.to_hex(),
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
@@ -278,6 +280,7 @@ class TestnetConfigTests(unittest.TestCase):
         settings = config()
         header = settings.genesis_header
         raw = {
+            "network_name": settings.network_name,
             "network_id": settings.network_id.to_hex(),
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
@@ -316,6 +319,7 @@ class TestnetConfigTests(unittest.TestCase):
         settings = config()
         header = settings.genesis_header
         raw = {
+            "network_name": settings.network_name,
             "network_id": settings.network_id.to_hex(),
             "message_magic": settings.message_magic.hex(),
             "protocol_version": settings.protocol_version,
