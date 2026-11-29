@@ -9,10 +9,10 @@ import sys
 
 def main() -> int:
     env = os.environ.copy()
-    env["PYTHONTRACEMALLOC"] = "10"
+    env["PYTHONTRACEMALLOC"] = "1"
     command = [
         sys.executable,
-        "-X", "tracemalloc=10",
+        "-X", "tracemalloc=1",
         "-W", "always::ResourceWarning",
         "-m", "unittest", "discover",
         "-s", "tests", "-v",
