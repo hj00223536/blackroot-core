@@ -453,7 +453,7 @@ class UTXOStore:
                 if prev_hash != expected_parent:
                     raise RuntimeError("UTXO active block parent linkage is corrupt")
                 if len(bytes(stored_header)) != 80:
-                    raise RuntimeError("persisted active block header does not match the required 80-byte encoding")
+                    raise RuntimeError("persisted active block header must be exactly 80 bytes; block header does not match required encoding")
                 tx_rows = db.execute(
                     "SELECT position, txid, raw_transaction FROM block_transactions "
                     "WHERE height=? ORDER BY position",
@@ -632,10 +632,9 @@ class UTXOStore:
                 if source is not None:
                     source_height, source_position, source_tx = source
                     if output_index >= len(source_tx.outputs):
-                        # Defer unexpected active-chain outpoints to the
-                        # reverse live-set reconciliation below so the audit
-                        # reports the set-level integrity violation.
-                        continue
+                        raise RuntimeError(
+                            "persisted UTXO output index is absent from its active transaction"
+                        )
                     source_output = source_tx.outputs[output_index]
                     if value != source_output.value or bytes(script_pubkey) != source_output.script_pubkey:
                         raise RuntimeError("persisted UTXO output does not match its active transaction")
@@ -731,7 +730,7 @@ class UTXOStore:
         """
         with self._connection_scope() as db:
             rows = db.execute(
-                "SELECT height, block_hash, prev_hash, header FROM blocks ORDER BY height"
+                "SELECT height, block_hash, prev_hash, CAST(header AS BLOB) FROM blocks ORDER BY height"
             ).fetchall()
         return tuple(
             (height, bytes(block_hash), bytes(prev_hash), bytes(header))
@@ -1009,7 +1008,7 @@ class UTXOStore:
                 # Validate the persisted body and positional index before
                 # trusting undo records during a reorganization disconnect.
                 block_record = db.execute(
-                    "SELECT tx_count, prev_hash, header FROM blocks WHERE height=?",
+                    "SELECT tx_count, prev_hash, CAST(header AS BLOB) FROM blocks WHERE height=?",
                     (height,),
                 ).fetchone()
                 if block_record is None:
