@@ -1,6 +1,7 @@
 import asyncio
 import struct
 import unittest
+from unittest.mock import patch
 
 from src.blackroot_p2p import encode_message
 from src.blackroot_p2p_handshake import VersionMessage, encode_version
@@ -176,8 +177,7 @@ class PeerConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rate_limit_rejects_before_reading_payload_body(self):
         reader = asyncio.StreamReader()
-        command_field = b"inv" + bytes(9)
-        frame_header = MAGIC + command_field + struct.pack("<I", 1) + bytes(4)
+        frame_header = encode_message(MAGIC, "inv", b"x")[:24]
         reader.feed_data(frame_header + b"x" + frame_header)
         peer = PeerConnection(
             reader,
