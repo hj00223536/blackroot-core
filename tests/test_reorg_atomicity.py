@@ -108,6 +108,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
             store.store_block_body(fork_two)
 
             before_tip = store.tip()
+            before_headers = store.active_block_headers()
             with store._connection_scope() as db:
                 before_utxos = db.execute(
                     "SELECT txid, output_index, value, script_pubkey, created_height, is_coinbase, created_mtp "
