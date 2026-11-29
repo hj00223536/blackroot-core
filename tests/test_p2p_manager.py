@@ -891,10 +891,13 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         inbound_host, inbound_port, *_ = await manager.start_server("127.0.0.1", 0)
         inbound_writer = None
         try:
-            outbound_result, inbound_result = await asyncio.gather(
-                manager.connect(external_host, external_port),
-                asyncio.open_connection(inbound_host, inbound_port),
-                return_exceptions=True,
+            outbound_result, inbound_result = await asyncio.wait_for(
+                asyncio.gather(
+                    manager.connect(external_host, external_port),
+                    asyncio.open_connection(inbound_host, inbound_port),
+                    return_exceptions=True,
+                ),
+                timeout=3,
             )
             if not isinstance(inbound_result, BaseException):
                 _, inbound_writer = inbound_result
@@ -910,9 +913,9 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             if inbound_writer is not None:
                 inbound_writer.close()
                 await asyncio.gather(inbound_writer.wait_closed(), return_exceptions=True)
-            await manager.close()
+            await asyncio.wait_for(manager.close(), timeout=3)
             external_server.close()
-            await external_server.wait_closed()
+            await asyncio.wait_for(external_server.wait_closed(), timeout=3)
             for writer in external_writers:
                 writer.close()
             if external_writers:
