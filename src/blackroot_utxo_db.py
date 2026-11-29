@@ -1636,7 +1636,7 @@ class UTXOStore:
             # as the source of creation-MTP values in the undo journal.
             from .blackroot_consensus import sha256d
             prior_header_rows = db.execute(
-                "SELECT height, block_hash, prev_hash, header FROM blocks "
+                "SELECT height, block_hash, prev_hash, CAST(header AS BLOB) FROM blocks "
                 "WHERE height<? ORDER BY height",
                 (height,),
             ).fetchall()
