@@ -42,7 +42,13 @@ jobs:
       - name: Test validated node configuration binding
         run: python -m unittest discover -s tests -p 'test_node_config.py' -v
       - name: Test P2P transport limits and lifecycle
-        run: python -m unittest discover -s tests -p 'test_p2p_transport.py' -v
+        timeout-minutes: 5
+        env:
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          timeout --signal=ABRT --kill-after=10s 240s \
+            python -X faulthandler -m unittest discover -s tests \
+            -p 'test_p2p_transport.py' -v
       - name: Test P2P manager integration, resource budgets, and lifecycle
         run: python -m unittest discover -s tests -p 'test_p2p_manager.py' -v
       - name: Test persistent node state atomicity and recovery
