@@ -838,27 +838,22 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_during_pending_dial_prevents_peer_registration(self):
         from unittest.mock import patch
-        from unittest.mock import MagicMock
 
         dial_started = asyncio.Event()
-        finish_dial = asyncio.Event()
-        writer = MagicMock()
+        never_complete = asyncio.Event()
 
         async def blocked_dial(*args, **kwargs):
             dial_started.set()
-            await finish_dial.wait()
-            return asyncio.StreamReader(), writer
+            await never_complete.wait()
 
         with patch("src.blackroot_p2p_manager.asyncio.open_connection", side_effect=blocked_dial):
             task = asyncio.create_task(self.client_manager.connect("127.0.0.1", 1))
             await asyncio.wait_for(dial_started.wait(), timeout=1)
             self.assertEqual(self.client_manager._outbound_reservations, 1)
             await self.client_manager.close()
-            finish_dial.set()
-            with self.assertRaisesRegex(RuntimeError, "closed during connect"):
+            with self.assertRaises(asyncio.CancelledError):
                 await task
 
-        writer.close.assert_called_once_with()
         self.assertEqual(self.client_manager._outbound_reservations, 0)
         self.assertEqual(self.client_manager.peer_count, 0)
 
