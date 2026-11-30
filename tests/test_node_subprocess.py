@@ -16,6 +16,9 @@ from pathlib import Path
 
 from src.blackroot_transactions import OutPoint, TxOutput
 from src.blackroot_utxo_db import UTXOStore
+from src.blackroot_node_config import TestnetConfig
+from src.blackroot_network_binding import PersistentNetworkBinding
+from src.blackroot_sqlite import SQLiteTransactionCoordinator
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -175,8 +178,14 @@ class SeparateProcessNodeSmokeTests(unittest.TestCase):
             data_dir.mkdir(mode=0o700)
             database = data_dir / "blackroot-node.sqlite"
 
-            # Simulate a legacy/untrusted bootstrap balance in an otherwise
-            # syntactically valid local node database.
+            # Initialize the expected local identity first, then add an
+            # unauthenticated bootstrap output. This ensures the CLI reaches
+            # the bootstrap gate rather than rejecting an unbound legacy DB.
+            config = TestnetConfig.from_json_file(config_path)
+            network_binding = PersistentNetworkBinding.from_config(config)
+            with SQLiteTransactionCoordinator(database) as coordinator:
+                with coordinator.transaction() as db:
+                    network_binding.bind_startup_transaction(db)
             store = UTXOStore(database)
             store.add_genesis_output(
                 OutPoint(bytes.fromhex("88" * 32), 0),
