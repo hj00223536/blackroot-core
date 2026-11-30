@@ -142,12 +142,12 @@ The coordinated constructors currently create these tables on the shared databas
 | UTXO store | `block_bodies` | 5 |
 | UTXO store | `block_undo_spent` | 5 |
 | UTXO store | `block_undo_created` | 5 |
-| Recovery journal | `recovery_intent` | 1 |
+| Recovery journal | `recovery_intent` | none (no explicit version marker in reviewed source) |
 | Binding layer | `node_config_binding` | binding schema version 1 |
 
 The implementation must treat this as an exact application-owned table inventory for this schema revision: no missing or extra application-owned tables, views, indexes, or triggers are accepted. SQLite-internal `sqlite_*` objects remain excluded. The source-of-truth DDL is the `CREATE TABLE` statements in `src/blackroot_header_store.py`, `src/blackroot_utxo_db.py`, and `src/blackroot_recovery_journal.py` at the reviewed dependency commit; implementation must pin that dependency commit and update this inventory deliberately whenever those schemas change.
 
-The existing per-store schema versions are not interchangeable with the new binding schema version. Validate the expected version metadata and the exact required metadata keys/values as part of the database preflight; do not run or accept automatic migrations during this binding check. In particular, UTXO schema version 5 requires its current `bootstrap_issued_sats` metadata key, and header metadata must match the configured Genesis hash and proof-of-work limit exactly.
+The existing per-store schema versions are not interchangeable with the new binding schema version. Validate the expected version metadata and the exact required metadata keys/values as part of the database preflight; do not run or accept automatic migrations during this binding check. In particular, header metadata requires exactly `schema_version`, `pow_limit`, and `genesis_hash`; UTXO metadata requires exactly `schema_version` and `bootstrap_issued_sats`. The recovery journal currently has no explicit schema-version marker, so its exact DDL must be checked and a versioning decision must be made before schema evolution; do not claim it is version 1 merely because the table is part of this inventory.
 
 ### Binding table canonical DDL
 
@@ -185,3 +185,25 @@ The expected object inventory and DDL must be derived from the pinned source rev
 ### Verification boundary
 
 These are acceptance requirements only. This amendment does not implement a schema verifier, does not add runtime database binding, and does not constitute passing tests. Runtime code must not be changed until the schema contract and independent review are accepted.
+
+### Reviewed source snapshot and metadata-key audit
+
+The inventory above is pinned to the exact PR #19 dependency commit reviewed for this proposal:
+
+- Dependency commit: `fc3659ac8b7b1e306729417276162276f911a64d`
+- `src/blackroot_header_store.py` blob: `a6fae6ecc66c395487981a134018d89b2d6783e7`
+- `src/blackroot_utxo_db.py` blob: `acd2d1c2f84611b931ceecd80edac608650fb66b`
+- `src/blackroot_recovery_journal.py` blob: `2836fde3e648b090efbd4687f33bf0aa53fdf343`
+- `src/blackroot_sqlite.py` blob: `8c3022c058350b2392ff11e16d43c433ed5272d7`
+
+The source audit found these exact metadata-key sets in the reviewed files:
+
+| Store | Required metadata keys in reviewed source |
+|---|---|
+| Header store | `schema_version`, `pow_limit`, `genesis_hash` |
+| UTXO store | `schema_version`, `bootstrap_issued_sats` |
+| Recovery journal | no metadata table or explicit schema-version key |
+
+The recovery journal's `recovery_intent` table therefore needs exact DDL validation without pretending that a schema-version marker already exists. Any decision to add one belongs in the runtime implementation proposal and must be tested as an intentional schema change.
+
+This source pin is a review aid, not a runtime dependency lock or proof that the source still matches a later PR #19 head. Before implementation, re-check the PR #19 head and confirm that these blob IDs remain unchanged; if not, re-audit the changed schema and revise this contract.
