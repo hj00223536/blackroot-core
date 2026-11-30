@@ -109,7 +109,15 @@ class PersistentNetworkBinding:
         path = Path(database_path).expanduser().absolute()
         if not path.exists() or path.stat().st_size == 0:
             return
-        uri = "file:" + quote(str(path), safe="/") + "?mode=ro"
+        # SQLite's normal read-only open may create -shm/-wal sidecars for
+        # a WAL database. Refuse pre-existing sidecars and use immutable mode
+        # so a rejected preflight cannot create or rewrite them.
+        for suffix in ("-wal", "-shm", "-journal"):
+            if Path(str(path) + suffix).exists():
+                raise RuntimeError(
+                    "read-only network binding preflight refuses existing SQLite sidecars"
+                )
+        uri = "file:" + quote(str(path), safe="/") + "?mode=ro&immutable=1"
         try:
             db = sqlite3.connect(uri, uri=True, timeout=5.0)
         except sqlite3.DatabaseError as exc:
