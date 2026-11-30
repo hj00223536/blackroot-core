@@ -121,3 +121,67 @@ The binding table and all coordinated node schema objects must be created in the
 - Full consensus and serialization parameter inventory.
 - Authenticated bootstrap provenance and deterministic full UTXO replay.
 - Mainnet specification, genesis, issuance, launch, and economic parameters.
+
+
+## Canonical SQLite schema acceptance contract (review amendment)
+
+This section makes the current coordinated-store schema inventory explicit. It is a source snapshot for the implementation branch named below, not a claim that these stores are already safely bound at runtime.
+
+### Required application-owned objects for the current coordinated node database
+
+The coordinated constructors currently create these tables on the shared database connection:
+
+| Owner | Table | Source schema version |
+|---|---|---:|
+| Header store | `header_metadata` | 1 |
+| Header store | `headers` | 1 |
+| UTXO store | `metadata` | 5 |
+| UTXO store | `utxos` | 5 |
+| UTXO store | `blocks` | 5 |
+| UTXO store | `block_transactions` | 5 |
+| UTXO store | `block_bodies` | 5 |
+| UTXO store | `block_undo_spent` | 5 |
+| UTXO store | `block_undo_created` | 5 |
+| Recovery journal | `recovery_intent` | 1 |
+| Binding layer | `node_config_binding` | binding schema version 1 |
+
+The implementation must treat this as an exact application-owned table inventory for this schema revision: no missing or extra application-owned tables, views, indexes, or triggers are accepted. SQLite-internal `sqlite_*` objects remain excluded. The source-of-truth DDL is the `CREATE TABLE` statements in `src/blackroot_header_store.py`, `src/blackroot_utxo_db.py`, and `src/blackroot_recovery_journal.py` at the reviewed dependency commit; implementation must pin that dependency commit and update this inventory deliberately whenever those schemas change.
+
+The existing per-store schema versions are not interchangeable with the new binding schema version. Validate the expected version metadata and the exact required metadata keys/values as part of the database preflight; do not run or accept automatic migrations during this binding check. In particular, UTXO schema version 5 requires its current `bootstrap_issued_sats` metadata key, and header metadata must match the configured Genesis hash and proof-of-work limit exactly.
+
+### Binding table canonical DDL
+
+The binding table must be created using this canonical statement (SQLite stores the SQL text in `sqlite_schema`; implementation must compare a conservatively whitespace-normalized stored definition against this canonical definition, and independently verify table/column/index metadata using SQLite PRAGMAs):
+
+```sql
+CREATE TABLE node_config_binding (
+    singleton_id INTEGER PRIMARY KEY CHECK(singleton_id = 1),
+    schema_version INTEGER NOT NULL CHECK(schema_version = 1),
+    network_id BLOB NOT NULL CHECK(typeof(network_id) = 'blob' AND length(network_id) = 32),
+    message_magic BLOB NOT NULL CHECK(typeof(message_magic) = 'blob' AND length(message_magic) = 4),
+    protocol_version INTEGER NOT NULL CHECK(protocol_version > 0),
+    genesis_hash BLOB NOT NULL CHECK(typeof(genesis_hash) = 'blob' AND length(genesis_hash) = 32),
+    pow_limit_be BLOB NOT NULL CHECK(typeof(pow_limit_be) = 'blob' AND length(pow_limit_be) = 32)
+)
+```
+
+No additional indexes, triggers, columns, or constraints are permitted on this table in schema version 1. Exactly one row with `singleton_id=1` is required. The preflight must also verify SQLite's reported column types, NOT NULL flags, primary-key ordinal, and absence of hidden/generated columns. A schema text match alone is not sufficient; a PRAGMA match alone is not sufficient.
+
+### Required exact-schema tests
+
+Add implementation tests which create a pristine database using the approved constructors, then adversarially mutate one schema property at a time and prove read-only preflight rejects it without changing the database or sidecars:
+
+- binding DDL with a changed or removed CHECK expression;
+- missing or altered primary key, NOT NULL, BLOB type/length checks, or singleton restriction;
+- an added binding index or trigger, and an extra/hidden/generated binding column;
+- each required coordinated table missing in turn;
+- an unexpected application table, view, index, or trigger;
+- altered table DDL or column/constraint metadata for each coordinated store;
+- valid binding paired with missing header/UTXO/recovery schema or invalid store-version metadata;
+- valid store schema with missing, duplicate, malformed, or unexpected metadata keys.
+
+The expected object inventory and DDL must be derived from the pinned source revision in tests, not duplicated as an unversioned hand-maintained list. Any deliberate schema evolution requires a binding/schema-version change, updated inventory, migration design, and separate review. Startup must fail closed on unknown schema revisions.
+
+### Verification boundary
+
+These are acceptance requirements only. This amendment does not implement a schema verifier, does not add runtime database binding, and does not constitute passing tests. Runtime code must not be changed until the schema contract and independent review are accepted.
