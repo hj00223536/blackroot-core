@@ -69,7 +69,12 @@ The binding table and all coordinated node schema objects must be created in the
 - Use the existing node-owned SQLite coordinator and one explicit outer transaction.
 - Do not use `executescript` on the coordinator-owned connection.
 - The binding check must run before constructors perform replay/reconciliation that can write.
+- **Existing database preflight:** before entering a coordinator path that can change journal mode or otherwise write, inspect the existing database through a genuinely read-only SQLite connection. Validate the complete binding and expected schema there. The read-only preflight must not create or modify the main database, WAL/SHM/journal sidecars, or schema. If SQLite cannot safely inspect the database read-only (including a WAL database whose required sidecars are unavailable), fail closed; never fall back to a writable preflight.
+- Refactor coordinator startup as needed so `PRAGMA journal_mode = WAL` is deferred until after a successful existing-database preflight. A mismatched existing database must be rejected before that PRAGMA can change its journal mode.
+- After the preflight succeeds and the coordinator is opened under the held data-directory lock, revalidate the binding and schema before any store constructor, replay, integrity-repair, reconciliation, or other mutating startup path. The preflight is not a substitute for this in-coordinator check.
+- For a genuinely new database, use a separate first-initialization path; create the binding and all coordinated node schema objects atomically in one explicit outer transaction.
 - First-run binding and schema creation must be atomic: after a simulated interruption, the database must contain either neither initialization result or both, never a half-bound state.
+- Do not use `executescript` on the coordinator-owned connection.
 - Do not weaken the existing header metadata checks, header replay, UTXO/header cross-check, integrity checks, bootstrap policy, or directory-lock requirements.
 - Do not interpret this local binding as protection against a malicious database writer or rollback to an older complete database snapshot.
 
