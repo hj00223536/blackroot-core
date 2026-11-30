@@ -1,6 +1,6 @@
 # Actual Coinbase Issuance v6 — Implementation Plan
 
-Status: design-only; no runtime code or consensus parameters are changed by this document.
+Status: implementation in progress on this branch. Runtime helper, UTXO v6 persistence, and focused tests have been added; full execution and review remain outstanding.
 
 ## Scope
 
@@ -47,7 +47,7 @@ Do not repurpose the v5 `subsidy_issued` column in-place. Introduce explicit fie
 - `subsidy_budget_sats INTEGER NOT NULL CHECK(subsidy_budget_sats >= 0)`
 - `actual_coinbase_issuance_sats INTEGER NOT NULL CHECK(actual_coinbase_issuance_sats >= 0)`
 
-The v6 schema should use unambiguous names. A migration from a non-empty v5 database cannot infer actual issuance from the old budget column alone. Therefore:
+The v6 schema uses explicit names. The current implementation renames the legacy v5 `subsidy_issued` budget column to `subsidy_budget_sats` only when the database has no persisted UTXOs, blocks, transaction rows, body archive, or undo rows. A migration from a non-empty v5 database cannot infer actual issuance from the old budget column alone. Therefore:
 
 - Empty v5 databases may be rebuilt only through an explicit, reviewed empty-database migration.
 - Non-empty v5 databases must fail closed and require a verified replay/reindex from canonical block bodies.
@@ -56,13 +56,13 @@ The v6 schema should use unambiguous names. A migration from a non-empty v5 data
 
 ## Required implementation paths
 
-1. Update table creation and schema version handling for v6.
-2. In `connect_block`, derive coinbase output total from the validated block, compute actual issuance using computed fees, persist both budget and actual issuance, and enforce cumulative cap using actual issuance plus authenticated bootstrap issuance.
-3. Apply exactly the same calculation in the replacement-branch reconnect loop inside `reorganize`.
-4. In `verify_integrity`, reconstruct each stored block body and independently recompute both values; compare them with persisted records. Do not merely compare a budget column with `block_subsidy(height)`.
-5. In `verify_active_chain_replay`, independently recompute actual issuance from reconstructed coinbase transactions and fees, verify stored values, and report the budget and actual issuance under distinct names.
-6. Keep disconnect and reorg rollback atomic. Because accounting is stored on the block row, deletion of a disconnected block must remove both values in the same transaction.
-7. Update all callers, CLI/readiness output, documentation, and tests that currently consume `subsidy_issued`. Do not preserve ambiguous output labels.
+1. [x] Update table creation and schema version handling for v6.
+2. [x] In `connect_block`, derive coinbase output total from the validated block, compute actual issuance using computed fees, persist both budget and actual issuance, and enforce cumulative cap using actual issuance plus bootstrap issuance.
+3. [x] Apply the same calculation in the replacement-branch reconnect loop inside `reorganize`.
+4. [ ] Extend `verify_integrity` to independently recompute fees as well as coinbase outputs; current checks compare the stored actual value against the coinbase outputs and persisted fee total.
+5. [x] In `verify_active_chain_replay`, independently recompute actual issuance from reconstructed coinbase transactions and computed fees, verify stored values, and report budget and actual issuance under distinct names.
+6. [x] Keep disconnect and reorg rollback atomic by storing both values on the block row.
+7. [ ] Update every downstream caller and readiness surface, and remove any remaining ambiguous legacy labels.
 
 ## Required adversarial tests
 
