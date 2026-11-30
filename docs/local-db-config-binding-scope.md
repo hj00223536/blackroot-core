@@ -65,6 +65,7 @@ The binding table and all coordinated node schema objects must be created in the
 8. The data-directory process lock must be held for the complete inspect/initialize/verify/open lifecycle. Do not create a second nested lock owner.
 9. This lock and validation requirement applies to every coordinated database entry point, not only `open_locked`: direct construction with `database_path` and `open_coordinated` must not bypass the lock, read-only preflight, or binding validation.
 10. Before implementation, either require a verifiably held `DataDirectoryLock` for every bound coordinated open and reject calls without it, or remove/restrict unguarded coordinated entry points. Do not silently acquire a second nested lock when a caller already owns the lifecycle lock.
+11. A supplied held lock must be the lock for the exact resolved parent data directory of the database being opened; checking only `is_held` is insufficient. Reject a lock for another directory, a released lock, or a path alias that fails the repository's existing directory/path checks.
 
 ## Transaction and ordering requirements
 
