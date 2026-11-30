@@ -474,25 +474,15 @@ class UTXOStore:
                 )
             active_block_count = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
             issuance_rows = db.execute(
-                "SELECT height, subsidy_budget_sats, actual_coinbase_issuance_sats, total_fees "
+                "SELECT height, subsidy_budget_sats, actual_coinbase_issuance_sats "
                 "FROM blocks ORDER BY height"
             ).fetchall()
-            for height, recorded_budget, recorded_actual, recorded_fees in issuance_rows:
+            for height, recorded_budget, recorded_actual in issuance_rows:
                 expected_budget = block_subsidy(height)
                 if expected_budget != recorded_budget:
                     raise RuntimeError("stored per-block subsidy budget does not match consensus schedule")
-                coinbase_row = db.execute(
-                    "SELECT raw_transaction FROM block_transactions WHERE height=? AND position=0",
-                    (height,),
-                ).fetchone()
-                if coinbase_row is None:
-                    raise RuntimeError("stored block is missing its coinbase transaction")
-                coinbase_tx = Transaction.deserialize(bytes(coinbase_row[0]))
-                expected_actual = max(
-                    0, sum(output.value for output in coinbase_tx.outputs) - recorded_fees
-                )
-                if expected_actual != recorded_actual or recorded_actual > recorded_budget:
-                    raise RuntimeError("stored actual coinbase issuance does not match coinbase outputs and fee accounting")
+                if recorded_actual < 0 or recorded_actual > recorded_budget:
+                    raise RuntimeError("stored actual coinbase issuance is outside the scheduled subsidy budget")
             blocks = db.execute(
                 "SELECT height, block_hash, prev_hash, header, tx_count FROM blocks ORDER BY height"
             ).fetchall()
@@ -550,6 +540,20 @@ class UTXOStore:
                 from .blackroot_transactions import merkle_root
                 if merkle_root(tx.txid for tx in reconstructed.transactions) != reconstructed.header.merkle_root:
                     raise RuntimeError("persisted active block transactions do not match the header merkle root")
+                stored_accounting = db.execute(
+                    "SELECT total_fees, actual_coinbase_issuance_sats FROM blocks WHERE height=?",
+                    (height,),
+                ).fetchone()
+                if stored_accounting is None:
+                    raise RuntimeError("persisted block accounting row is missing")
+                stored_fees, stored_actual = stored_accounting
+                expected_actual = max(
+                    0,
+                    sum(output.value for output in reconstructed.transactions[0].outputs)
+                    - stored_fees,
+                )
+                if expected_actual != stored_actual:
+                    raise RuntimeError("stored actual coinbase issuance does not match coinbase outputs and fee accounting")
                 from .blackroot_blocks import is_coinbase
                 if (
                     not is_coinbase(reconstructed.transactions[0])
