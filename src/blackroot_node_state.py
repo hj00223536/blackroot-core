@@ -20,6 +20,7 @@ from .blackroot_utxo_db import UTXOStore
 from .blackroot_recovery_journal import NodeRecoveryJournal
 from .blackroot_sqlite import SQLiteTransactionCoordinator
 from .blackroot_data_dir_lock import DataDirectoryLock
+from .blackroot_network_binding import PersistentNetworkBinding
 
 
 def _validate_distinct_database_paths(
@@ -67,13 +68,23 @@ class PersistentNodeState:
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
         _data_directory_lock: DataDirectoryLock | None = None,
+        _network_binding: PersistentNetworkBinding | None = None,
     ) -> None:
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         self.require_authenticated_bootstrap = require_authenticated_bootstrap
         if _data_directory_lock is not None and not _data_directory_lock.is_held:
             raise RuntimeError("provided data-directory lock is not held")
+        if _network_binding is not None and not isinstance(
+            _network_binding, PersistentNetworkBinding
+        ):
+            raise TypeError("_network_binding must be a PersistentNetworkBinding")
+        if _network_binding is not None and (
+            _data_directory_lock is None or not _data_directory_lock.is_held
+        ):
+            raise RuntimeError("persistent network binding requires the held data-directory lock")
         self._data_directory_lock = _data_directory_lock
+        self._network_binding = _network_binding
         self._coordinator: SQLiteTransactionCoordinator | None = None
         if database_path is not None:
             coordinator = SQLiteTransactionCoordinator(database_path)
@@ -81,6 +92,8 @@ class PersistentNodeState:
             self._coordinator = coordinator
             try:
                 with coordinator.transaction() as connection:
+                    if self._network_binding is not None:
+                        self._network_binding.bind_startup_transaction(connection)
                     self.headers = PersistentHeaderStore(
                         database_path, pow_limit, genesis, connection=connection,
                         adjusted_time_provider=adjusted_time_provider
@@ -137,6 +150,7 @@ class PersistentNodeState:
         *,
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
+        network_binding: PersistentNetworkBinding | None = None,
     ) -> "PersistentNodeState":
         """Open coordinated node state while holding its data-directory lock.
 
@@ -197,6 +211,12 @@ class PersistentNodeState:
                     raise RuntimeError(
                         f"SQLite database path must not have hard-link aliases: {candidate.name}"
                     )
+            if network_binding is not None:
+                if not isinstance(network_binding, PersistentNetworkBinding):
+                    raise TypeError("network_binding must be a PersistentNetworkBinding")
+                # This is deliberately before PersistentNodeState.__init__ opens
+                # SQLite writable or SQLiteTransactionCoordinator enables WAL.
+                network_binding.preflight_read_only(database)
             return cls(
                 database,
                 database,
@@ -206,6 +226,7 @@ class PersistentNodeState:
                 adjusted_time_provider=adjusted_time_provider,
                 require_authenticated_bootstrap=require_authenticated_bootstrap,
                 _data_directory_lock=lock,
+                _network_binding=network_binding,
             )
         except BaseException:
             lock.release()
