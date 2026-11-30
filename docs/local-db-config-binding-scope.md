@@ -95,6 +95,7 @@ The binding table and all coordinated node schema objects must be created in the
 13. Injected failure between metadata/schema writes rolls back both.
 14. Concurrent first-open attempts serialize under the data-directory lock; only one valid initialization is committed.
 15. A failed open releases the lock so a subsequent valid open can proceed.
+16. An existing non-WAL database with a mismatched binding is rejected before any journal-mode transition; assert its original journal mode, schema, rows, and sidecar state remain unchanged.
 
 ## Acceptance criteria
 
