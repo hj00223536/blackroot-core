@@ -98,6 +98,8 @@ The binding table and all coordinated node schema objects must be created in the
 14. Concurrent first-open attempts serialize under the data-directory lock; only one valid initialization is committed.
 15. A failed open releases the lock so a subsequent valid open can proceed.
 16. An existing non-WAL database with a mismatched binding is rejected before any journal-mode transition; assert its original journal mode, schema, rows, and sidecar state remain unchanged.
+17. Exercise every coordinated open entry point (`open_locked`, `open_coordinated`, and direct constructor use with `database_path`): all must perform the same preflight and binding check, and unguarded paths must fail closed rather than bypass lock ownership.
+18. Verify a held lock cannot be bypassed or double-acquired and is released after every failed coordinated open path.
 
 ## Acceptance criteria
 
