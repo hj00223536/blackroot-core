@@ -12,6 +12,7 @@ from pathlib import Path
 from .blackroot_node_config import TestnetConfig
 from .blackroot_node_runtime import BlackrootNodeRuntime
 from .blackroot_node_state import PersistentNodeState
+from .blackroot_network_binding import PersistentNetworkBinding
 from .blackroot_p2p_handshake import VersionMessage
 
 
@@ -62,6 +63,7 @@ async def run_node(config: TestnetConfig, data_dir: Path, bind_host: str, connec
             config.genesis_header,
             adjusted_time_provider=adjusted_time,
             require_authenticated_bootstrap=True,
+            network_binding=PersistentNetworkBinding.from_config(config),
         )
         version = VersionMessage(
             protocol_version=config.protocol_version,
