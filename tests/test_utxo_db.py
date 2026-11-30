@@ -710,6 +710,35 @@ store.apply(tx)
                 ("3",),
             )
 
+    def test_schema_v5_nonempty_state_fails_before_migration(self):
+        with _managed_sqlite(self.db_path) as db:
+            db.execute(
+                "UPDATE metadata SET value='5' WHERE key='schema_version'"
+            )
+        before = self._database_snapshot(self.db_path)
+        with self.assertRaisesRegex(
+            RuntimeError, "schema-v5 migration refuses non-empty state"
+        ):
+            UTXOStore(self.db_path)
+        self.assertEqual(self._database_snapshot(self.db_path), before)
+
+    def test_empty_schema_v5_database_migrates_to_v6(self):
+        empty_path = Path(self.tempdir.name) / "empty-v5.sqlite"
+        UTXOStore(empty_path)
+        with _managed_sqlite(empty_path) as db:
+            db.execute(
+                "UPDATE metadata SET value='5' WHERE key='schema_version'"
+            )
+        migrated = UTXOStore(empty_path)
+        self.assertEqual(migrated.count(), 0)
+        with _managed_sqlite(empty_path) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT value FROM metadata WHERE key='schema_version'"
+                ).fetchone(),
+                ("6",),
+            )
+
     def test_schema_v5_rejects_missing_bootstrap_issuance_metadata(self):
         with _managed_sqlite(self.db_path) as db:
             db.execute("DELETE FROM metadata WHERE key='bootstrap_issued_sats'")
