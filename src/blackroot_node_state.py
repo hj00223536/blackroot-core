@@ -154,10 +154,14 @@ class PersistentNodeState:
     ) -> "PersistentNodeState":
         """Open coordinated node state while holding its data-directory lock.
 
-        This is the required lifecycle entry point for deployments that need
-        single-process ownership. The SQLite database must be directly inside
-        the locked directory. Legacy constructors remain available for tests
-        and compatibility, and do not provide this process-ownership guarantee.
+        When supplied, network_binding is checked read-only after acquiring the
+        lock and before SQLite is opened writable; it is then revalidated and
+        initialized in the same transaction as the persistent stores. The
+        binding is a local consistency guard, not an authenticated trust pin.
+
+        The SQLite database must be directly inside the locked directory.
+        Legacy constructors remain available for compatibility and are not
+        covered by the network-binding guarantee.
         """
         requested_directory = Path(data_dir).expanduser()
         if not requested_directory.is_absolute():
