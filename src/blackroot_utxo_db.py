@@ -103,6 +103,31 @@ class UTXOStore:
 
     def _initialize(self) -> None:
         with self._connection_scope() as db:
+            # A schema-v5 database with any persisted chain/UTXO state cannot
+            # derive actual issuance from the legacy scheduled-budget column.
+            # Reject it before changing journal mode or creating/updating tables.
+            existing_tables = {
+                item[0] for item in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "metadata" in existing_tables:
+                version_row = db.execute(
+                    "SELECT value FROM metadata WHERE key='schema_version'"
+                ).fetchone()
+                if version_row is not None and version_row[0] == "5":
+                    state_tables = (
+                        "utxos", "blocks", "block_transactions", "block_bodies",
+                        "block_undo_spent", "block_undo_created",
+                    )
+                    for table_name in state_tables:
+                        if table_name in existing_tables and db.execute(
+                            f'SELECT COUNT(*) FROM "{table_name}"'
+                        ).fetchone()[0]:
+                            raise RuntimeError(
+                                "schema-v5 migration refuses non-empty state; "
+                                "verified reindex from genesis is required to reconstruct actual coinbase issuance"
+                            )
             if self._external_connection is None:
                 db.execute("PRAGMA journal_mode = WAL")
             db.execute("""
