@@ -2700,6 +2700,31 @@ store.apply(tx)
         chain = HeaderChain(decode_compact_target(bits), header)
         return block, chain
 
+    def test_monetary_integrity_gate_recomputes_fees_and_issuance(self):
+        from src.blackroot_utxo_db import UTXOStore
+
+        block, chain = self._make_replay_genesis()
+        replay_path = Path(self.tempdir.name) / "monetary-integrity.sqlite"
+        store = UTXOStore(replay_path)
+        store.connect_validated_block(block, 0, chain)
+
+        result = store.verify_monetary_integrity(
+            chain, expected_genesis_hash=block.header.hash
+        )
+        self.assertEqual(result["height"], 0)
+        self.assertEqual(result["actual_coinbase_issuance_sats"], 0)
+
+        # A coordinated change to persisted fee accounting must not pass the
+        # combined gate merely because stored issuance is still self-consistent
+        # with the altered fee field. Replay independently derives the true fee.
+        with _managed_sqlite(replay_path) as db:
+            db.execute("UPDATE blocks SET total_fees=1 WHERE height=0")
+        with self.assertRaisesRegex(RuntimeError, "persisted block fee total differs from replay"):
+            store.verify_monetary_integrity(
+                chain, expected_genesis_hash=block.header.hash
+            )
+
+
     def test_active_chain_replay_rebuilds_genesis_utxos(self):
         from src.blackroot_utxo_db import UTXOStore
 
