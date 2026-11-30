@@ -33,14 +33,34 @@ The human-readable `network_name` is display-only and must not be used as an ide
 
 This deliberately binds only the currently available local configuration fields. It is not a complete protocol identity: retarget policy, timestamp rules, transaction/script semantics, serialization versions, address formats, and future consensus parameters remain outside this scoped record and must be specified separately before any production use.
 
+## Metadata record shape (proposed)
+
+Use one dedicated table named `node_config_binding`, with exactly one permitted row:
+
+- `singleton_id`: integer primary key constrained to the literal value `1`.
+- `schema_version`: positive integer.
+- `network_id`: BLOB of exactly 32 bytes.
+- `message_magic`: BLOB of exactly 4 bytes.
+- `protocol_version`: positive integer.
+- `genesis_hash`: BLOB of exactly 32 bytes.
+- `pow_limit_be`: BLOB of exactly 32 bytes, unsigned big-endian.
+
+All fields are NOT NULL. The table definition must enforce the singleton key and fixed BLOB lengths with constraints; opening code must independently verify the expected table definition, exact column set, and exactly one row with `singleton_id=1`. Do not use a free-form key/value table for this record. A missing row, extra row, duplicate key, extra/unknown column, malformed type/length, or unsupported schema version fails closed. No “pick the first” or “last value wins” behavior is permitted.
+
+## Definition of an empty database
+
+A database is eligible for first initialization only when it has no user-defined SQLite schema objects (tables, indexes, views, or triggers) and no application data. SQLite's own internal `sqlite_*` objects are not counted as user-defined objects. An existing user-defined object—even an empty table unrelated to the expected node schema—means the database is not empty. If such a database lacks a valid binding, fail closed; do not infer that it is new because expected node tables are absent.
+
+The binding table and all coordinated node schema objects must be created in the same outer transaction. After that transaction commits, a valid initialized database must contain the complete expected schema and exactly one valid binding row. A database containing only a binding row or only a partial node schema is invalid and must fail closed.
+
 ## First initialization and reopen rules
 
 1. Construct the expected binding only from a successfully validated `TestnetConfig`.
-2. For a genuinely empty/new database, create the binding metadata as part of the same outer SQLite transaction that creates the coordinated node schema. Commit both together.
+2. For a genuinely empty/new database as defined above, create the binding metadata as part of the same outer SQLite transaction that creates the coordinated node schema. Commit both together.
 3. On reopen, read and validate the existing binding before header replay, UTXO reconciliation, journal recovery, networking, or any other state mutation.
 4. Compare every field exactly. Any mismatch must abort startup without changing database rows, metadata, active tip, UTXOs, journal entries, or schema.
-5. If a database already contains any application tables or state but has no binding record, fail closed. Do not silently adopt it, even if Genesis and proof-of-work parameters match.
-6. If the binding record is malformed, duplicated, has an unsupported schema version, or contains unknown required values, fail closed.
+5. If a database already contains any user-defined application schema object or state but has no valid binding record, fail closed. Do not silently adopt it, even if Genesis and proof-of-work parameters match.
+6. If the binding record is malformed, duplicated, has an unsupported schema version, has an unexpected table/column shape, or contains unknown required values, fail closed.
 7. Never provide an automatic reset, rewrite, or in-place migration path. A future legacy migration requires a separate backup-first specification and explicit operator authorization.
 8. The data-directory process lock must be held for the complete inspect/initialize/verify/open lifecycle. Do not create a second nested lock owner.
 
@@ -63,11 +83,13 @@ This deliberately binds only the currently available local configuration fields.
 6. Different Genesis hash is rejected.
 7. Different proof-of-work limit is rejected.
 8. Existing non-empty legacy DB without a binding is rejected without mutation.
-9. Malformed, duplicate, unsupported-version, and corrupted binding metadata are rejected without mutation.
-10. Every mismatch test snapshots all relevant rows and metadata before open and proves exact equality after rejection.
-11. Injected failure between metadata/schema writes rolls back both.
-12. Concurrent first-open attempts serialize under the data-directory lock; only one valid initialization is committed.
-13. A failed open releases the lock so a subsequent valid open can proceed.
+9. A database with an unrelated empty user-defined table and no binding is rejected without mutation.
+10. Missing, extra, duplicate, unsupported-version, malformed, or corrupted binding metadata is rejected without mutation.
+11. A database with a binding row but partial/missing node schema is rejected without mutation.
+12. Every mismatch test snapshots all relevant rows and metadata before open and proves exact equality after rejection.
+13. Injected failure between metadata/schema writes rolls back both.
+14. Concurrent first-open attempts serialize under the data-directory lock; only one valid initialization is committed.
+15. A failed open releases the lock so a subsequent valid open can proceed.
 
 ## Acceptance criteria
 
