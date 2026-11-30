@@ -1,0 +1,86 @@
+# Local database configuration binding — implementation scope
+
+**Status: PROPOSED FOR REVIEW ONLY. Not implemented. Not an authenticated network identity, trust pin, or launch approval.**
+
+## Goal
+
+Add a narrowly scoped, local-only consistency check so that a node database initialized with one local candidate configuration cannot later be reopened with a different candidate configuration that happens to share the same Genesis header and proof-of-work limit.
+
+This is a storage safety feature only. It does not prove that a configuration is authentic, approved, safe, or authoritative. It does not replace the full identity specification or external trust-pin system described in `persistent-network-identity-binding-design.md`.
+
+## Dependency and deployment boundary
+
+- This proposal depends on PR #19's explicit `NetworkIdentity` type and canonical local configuration.
+- The only intended use is the existing local candidate/test configuration.
+- No Mainnet, public testnet, production, issuance, consensus, Genesis, P2P message-magic, protocol-version, port, or address-format values are selected or changed here.
+- No listener or network exposure is added.
+- The binding must be described in logs and documentation as a **local database configuration binding**, never as authenticated identity.
+
+## Exact values to bind
+
+Persist the following values from the validated `TestnetConfig`:
+
+| Field | Stored representation | Purpose |
+|---|---|---|
+| binding schema version | fixed integer | version the local metadata record |
+| network ID | exactly 32 raw bytes | distinguish local candidate IDs |
+| P2P message magic | exactly 4 raw bytes | detect local transport configuration changes |
+| protocol version | positive integer already validated by config | detect local protocol changes |
+| Genesis header hash | exactly 32 raw bytes | independently bind the configured Genesis |
+| proof-of-work limit | exactly 32-byte unsigned big-endian integer | bind the configured work limit without SQLite signed-integer ambiguity |
+
+The human-readable `network_name` is display-only and must not be used as an identity input. Do not hash or derive any value from the name. Do not add mutable values such as ports, bind addresses, peer count, timestamps, or data-directory paths to this binding.
+
+This deliberately binds only the currently available local configuration fields. It is not a complete protocol identity: retarget policy, timestamp rules, transaction/script semantics, serialization versions, address formats, and future consensus parameters remain outside this scoped record and must be specified separately before any production use.
+
+## First initialization and reopen rules
+
+1. Construct the expected binding only from a successfully validated `TestnetConfig`.
+2. For a genuinely empty/new database, create the binding metadata as part of the same outer SQLite transaction that creates the coordinated node schema. Commit both together.
+3. On reopen, read and validate the existing binding before header replay, UTXO reconciliation, journal recovery, networking, or any other state mutation.
+4. Compare every field exactly. Any mismatch must abort startup without changing database rows, metadata, active tip, UTXOs, journal entries, or schema.
+5. If a database already contains any application tables or state but has no binding record, fail closed. Do not silently adopt it, even if Genesis and proof-of-work parameters match.
+6. If the binding record is malformed, duplicated, has an unsupported schema version, or contains unknown required values, fail closed.
+7. Never provide an automatic reset, rewrite, or in-place migration path. A future legacy migration requires a separate backup-first specification and explicit operator authorization.
+8. The data-directory process lock must be held for the complete inspect/initialize/verify/open lifecycle. Do not create a second nested lock owner.
+
+## Transaction and ordering requirements
+
+- Use the existing node-owned SQLite coordinator and one explicit outer transaction.
+- Do not use `executescript` on the coordinator-owned connection.
+- The binding check must run before constructors perform replay/reconciliation that can write.
+- First-run binding and schema creation must be atomic: after a simulated interruption, the database must contain either neither initialization result or both, never a half-bound state.
+- Do not weaken the existing header metadata checks, header replay, UTXO/header cross-check, integrity checks, bootstrap policy, or directory-lock requirements.
+- Do not interpret this local binding as protection against a malicious database writer or rollback to an older complete database snapshot.
+
+## Required tests
+
+1. New empty local DB initializes binding and schema atomically.
+2. Reopen with byte-for-byte identical configuration succeeds.
+3. Same Genesis and work limit but different network ID is rejected.
+4. Same Genesis and network ID but different message magic is rejected.
+5. Same Genesis and network ID but different protocol version is rejected.
+6. Different Genesis hash is rejected.
+7. Different proof-of-work limit is rejected.
+8. Existing non-empty legacy DB without a binding is rejected without mutation.
+9. Malformed, duplicate, unsupported-version, and corrupted binding metadata are rejected without mutation.
+10. Every mismatch test snapshots all relevant rows and metadata before open and proves exact equality after rejection.
+11. Injected failure between metadata/schema writes rolls back both.
+12. Concurrent first-open attempts serialize under the data-directory lock; only one valid initialization is committed.
+13. A failed open releases the lock so a subsequent valid open can proceed.
+
+## Acceptance criteria
+
+- Tests pass on the repository's supported Python versions.
+- Existing full test suite and P2P handshake tests remain green.
+- Independent review confirms the binding check precedes all mutating startup paths.
+- Documentation and CLI output explicitly say this is local consistency only, not an authenticated pin.
+- No legacy database is silently adopted and no identity mismatch is auto-repaired.
+
+## Explicitly deferred
+
+- Normative full protocol identity schema and canonical digest vectors.
+- External trust-anchor / pin authority, freshness, anti-rollback, rotation, revocation, and recovery.
+- Full consensus and serialization parameter inventory.
+- Authenticated bootstrap provenance and deterministic full UTXO replay.
+- Mainnet specification, genesis, issuance, launch, and economic parameters.
