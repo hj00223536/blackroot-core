@@ -63,6 +63,8 @@ The binding table and all coordinated node schema objects must be created in the
 6. If the binding record is malformed, duplicated, has an unsupported schema version, has an unexpected table/column shape, or contains unknown required values, fail closed.
 7. Never provide an automatic reset, rewrite, or in-place migration path. A future legacy migration requires a separate backup-first specification and explicit operator authorization.
 8. The data-directory process lock must be held for the complete inspect/initialize/verify/open lifecycle. Do not create a second nested lock owner.
+9. This lock and validation requirement applies to every coordinated database entry point, not only `open_locked`: direct construction with `database_path` and `open_coordinated` must not bypass the lock, read-only preflight, or binding validation.
+10. Before implementation, either require a verifiably held `DataDirectoryLock` for every bound coordinated open and reject calls without it, or remove/restrict unguarded coordinated entry points. Do not silently acquire a second nested lock when a caller already owns the lifecycle lock.
 
 ## Transaction and ordering requirements
 
