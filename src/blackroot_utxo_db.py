@@ -911,7 +911,7 @@ class UTXOStore:
             already_issued = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()[0]
             bootstrap_issued = int(db.execute("SELECT value FROM metadata WHERE key='bootstrap_issued_sats'").fetchone()[0])
             if bootstrap_issued + already_issued + actual_issued > TOTAL_SUPPLY_CAP:
-                raise ValueError("cumulative actual coinbase issuance exceeds total supply cap")
+                raise ValueError("cumulative subsidy issuance (actual coinbase issuance) exceeds total supply cap")
             created_mtp = median_time_past
             updated_provenance = self._advance_provenance(block, provenance, height, created_mtp)
             if set(updated) != set(updated_provenance):
@@ -1313,7 +1313,7 @@ class UTXOStore:
                 already_issued = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()[0]
                 bootstrap_issued = int(db.execute("SELECT value FROM metadata WHERE key='bootstrap_issued_sats'").fetchone()[0])
                 if bootstrap_issued + already_issued + actual_issued > TOTAL_SUPPLY_CAP:
-                    raise ValueError("cumulative actual coinbase issuance exceeds total supply cap")
+                    raise ValueError("cumulative subsidy issuance (actual coinbase issuance) exceeds total supply cap")
                 created_mtp = median_time_past
                 updated_provenance = self._advance_provenance(block, provenance, height, created_mtp)
                 if set(updated) != set(updated_provenance):
