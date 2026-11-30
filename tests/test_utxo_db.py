@@ -2697,7 +2697,8 @@ store.apply(tx)
         self.assertEqual(result["height"], 1)
         self.assertEqual(result["tip_hash"], block_one.header.hash.hex())
         self.assertEqual(result["utxo_count"], 2)
-        self.assertEqual(result["subsidy_issued_sats"], block_subsidy(1))
+        self.assertEqual(result["actual_coinbase_issuance_sats"], block_subsidy(1))
+        self.assertEqual(result["scheduled_subsidy_budget_sats"], block_subsidy(1))
 
 
     def test_active_chain_replay_rebuilds_mature_coinbase_spend(self):
@@ -2788,7 +2789,7 @@ store.apply(tx)
         self.assertEqual(result["height"], 101)
         self.assertEqual(result["utxo_count"], 102)
         self.assertEqual(result["fees_sats"], 100)
-        self.assertEqual(result["subsidy_issued_sats"], sum(
+        self.assertEqual(result["actual_coinbase_issuance_sats"], sum(
             block_subsidy(height) for height in range(102)
         ))
 
