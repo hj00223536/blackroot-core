@@ -1366,6 +1366,26 @@ class UTXOStore:
             return None if tip is None else (tip[0], bytes(tip[1]))
 
 
+    def verify_monetary_integrity(
+        self,
+        header_chain: HeaderChain,
+        *,
+        expected_genesis_hash: bytes,
+    ) -> dict[str, int | str]:
+        """Run strict storage checks and independent active-chain monetary replay.
+
+        Unlike verify_integrity() alone, this gate recomputes transaction fees
+        from validated block bodies and derives actual coinbase issuance from
+        those fees. It is a local accounting/storage check only: it does not
+        establish production consensus completeness, network identity, an
+        authenticated genesis manifest, or Mainnet readiness.
+        """
+        self.verify_integrity(require_authenticated_bootstrap=True)
+        return self.verify_active_chain_replay(
+            header_chain, expected_genesis_hash=expected_genesis_hash
+        )
+
+
     def verify_active_chain_replay(
         self,
         header_chain: HeaderChain,
