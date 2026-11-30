@@ -103,6 +103,8 @@ The binding table and all coordinated node schema objects must be created in the
 18. Verify a held lock cannot be bypassed or double-acquired and is released after every failed coordinated open path.
 19. Pass a held lock from a different data directory and prove coordinated open rejects it before opening or mutating the database.
 20. Pass a released lock and prove coordinated open rejects it before opening or mutating the database.
+21. Create adversarial pre-existing databases whose `node_config_binding` table has a forged or incomplete definition (for example, missing required CHECK/NOT NULL/primary-key constraints or permitting multiple rows). Prove preflight validates the exact expected schema and rejects these databases—even when they contain duplicate or otherwise ambiguous binding records—before any write; do not rely only on constraints in a correctly created table to make the test pass.
+22. For rejected existing-database preflights, snapshot the presence and exact bytes of each applicable SQLite sidecar (`-wal`, `-shm`, and rollback `-journal`) before opening. Prove the read-only preflight creates, modifies, and deletes none of them. Include cases where required WAL sidecars are unavailable or inconsistent and prove startup fails closed without a writable fallback.
 
 ## Acceptance criteria
 
