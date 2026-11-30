@@ -28,6 +28,36 @@ def _managed_sqlite(path):
         connection.close()
 
 class UTXOStoreTests(unittest.TestCase):
+    def test_partial_coinbase_claim_records_actual_issuance_not_budget(self):
+        from src.blackroot_blocks import Block, COINBASE_INDEX
+        from src.blackroot_chain import BlockHeader
+        from src.blackroot_monetary import block_subsidy
+        from src.blackroot_transactions import merkle_root
+
+        def make_block(parent_hash, height, output_value):
+            coinbase = Transaction(
+                1,
+                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), height.to_bytes(2, "little")),),
+                (TxOutput(output_value, b"miner"),),
+            )
+            header = BlockHeader(
+                1, parent_hash, merkle_root((coinbase.txid,)),
+                height + 1, 0x207fffff, 0,
+            )
+            return Block(header, (coinbase,))
+
+        genesis = make_block(bytes(32), 0, 0)
+        self.store.connect_block(genesis, 0)
+        budget = block_subsidy(1)
+        unclaimed = 123
+        block_one = make_block(genesis.header.hash, 1, budget - unclaimed)
+        self.store.connect_block(block_one, 1)
+
+        self.assertEqual(self.store.scheduled_subsidy_budget(), budget)
+        self.assertEqual(self.store.issued_subsidy(), budget - unclaimed)
+        self.assertEqual(self.store.issued_total(), 900 + budget - unclaimed)
+        self.store.verify_integrity()
+
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
