@@ -13,13 +13,13 @@ from urllib.parse import quote
 
 _TABLE = "blackroot_network_binding"
 _COLUMNS = (
-    ("singleton", "INTEGER", 1),
-    ("schema_version", "INTEGER", 0),
-    ("network_id", "BLOB", 0),
-    ("message_magic", "BLOB", 0),
-    ("protocol_version", "INTEGER", 0),
-    ("genesis_hash", "BLOB", 0),
-    ("pow_limit_be", "BLOB", 0),
+    ("singleton", "INTEGER", 0, 1),
+    ("schema_version", "INTEGER", 1, 0),
+    ("network_id", "BLOB", 1, 0),
+    ("message_magic", "BLOB", 1, 0),
+    ("protocol_version", "INTEGER", 1, 0),
+    ("genesis_hash", "BLOB", 1, 0),
+    ("pow_limit_be", "BLOB", 1, 0),
 )
 
 
@@ -88,7 +88,7 @@ class PersistentNetworkBinding:
     @staticmethod
     def _validate_table(db) -> None:
         info = db.execute(f"PRAGMA table_info({_TABLE})").fetchall()
-        actual = tuple((row[1], row[2].upper(), row[3]) for row in info)
+        actual = tuple((row[1], row[2].upper(), row[3], row[5]) for row in info)
         if actual != _COLUMNS:
             raise RuntimeError("network binding table schema is malformed or has unknown fields")
 
