@@ -37,3 +37,28 @@ def mining_issuance_through_height(height: int) -> int:
 def total_supply_cap() -> int:
     """Return the total founder-plus-mining supply ceiling in atomic units."""
     return TOTAL_SUPPLY_CAP
+
+def actual_coinbase_issuance(
+    coinbase_output_total_sats: int,
+    computed_fees_sats: int,
+    scheduled_subsidy_budget_sats: int,
+) -> int:
+    """Return net new issuance represented by a validated coinbase transaction.
+
+    Fees are existing value transferred to the miner, not newly created value.
+    The caller must independently validate the block and compute fees. This
+    helper also enforces the consensus upper bound for the coinbase outputs.
+    """
+    values = (
+        coinbase_output_total_sats,
+        computed_fees_sats,
+        scheduled_subsidy_budget_sats,
+    )
+    if any(
+        not isinstance(value, int) or isinstance(value, bool) or value < 0
+        for value in values
+    ):
+        raise ValueError("coinbase totals, fees, and subsidy budget must be non-negative integers")
+    if coinbase_output_total_sats > scheduled_subsidy_budget_sats + computed_fees_sats:
+        raise ValueError("coinbase outputs exceed scheduled subsidy budget plus fees")
+    return max(0, coinbase_output_total_sats - computed_fees_sats)

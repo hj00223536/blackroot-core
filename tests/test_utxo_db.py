@@ -28,6 +28,36 @@ def _managed_sqlite(path):
         connection.close()
 
 class UTXOStoreTests(unittest.TestCase):
+    def test_partial_coinbase_claim_records_actual_issuance_not_budget(self):
+        from src.blackroot_blocks import Block, COINBASE_INDEX
+        from src.blackroot_chain import BlockHeader
+        from src.blackroot_monetary import block_subsidy
+        from src.blackroot_transactions import merkle_root
+
+        def make_block(parent_hash, height, output_value):
+            coinbase = Transaction(
+                1,
+                (TxInput(OutPoint(bytes(32), COINBASE_INDEX), height.to_bytes(2, "little")),),
+                (TxOutput(output_value, b"miner"),),
+            )
+            header = BlockHeader(
+                1, parent_hash, merkle_root((coinbase.txid,)),
+                height + 1, 0x207fffff, 0,
+            )
+            return Block(header, (coinbase,))
+
+        genesis = make_block(bytes(32), 0, 0)
+        self.store.connect_block(genesis, 0)
+        budget = block_subsidy(1)
+        unclaimed = 123
+        block_one = make_block(genesis.header.hash, 1, budget - unclaimed)
+        self.store.connect_block(block_one, 1)
+
+        self.assertEqual(self.store.scheduled_subsidy_budget(), budget)
+        self.assertEqual(self.store.issued_subsidy(), budget - unclaimed)
+        self.assertEqual(self.store.issued_total(), 900 + budget - unclaimed)
+        self.store.verify_integrity()
+
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
@@ -678,6 +708,35 @@ store.apply(tx)
                     "SELECT value FROM metadata WHERE key='schema_version'"
                 ).fetchone(),
                 ("3",),
+            )
+
+    def test_schema_v5_nonempty_state_fails_before_migration(self):
+        with _managed_sqlite(self.db_path) as db:
+            db.execute(
+                "UPDATE metadata SET value='5' WHERE key='schema_version'"
+            )
+        before = self._database_snapshot(self.db_path)
+        with self.assertRaisesRegex(
+            RuntimeError, "schema-v5 migration refuses non-empty state"
+        ):
+            UTXOStore(self.db_path)
+        self.assertEqual(self._database_snapshot(self.db_path), before)
+
+    def test_empty_schema_v5_database_migrates_to_v6(self):
+        empty_path = Path(self.tempdir.name) / "empty-v5.sqlite"
+        UTXOStore(empty_path)
+        with _managed_sqlite(empty_path) as db:
+            db.execute(
+                "UPDATE metadata SET value='5' WHERE key='schema_version'"
+            )
+        migrated = UTXOStore(empty_path)
+        self.assertEqual(migrated.count(), 0)
+        with _managed_sqlite(empty_path) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT value FROM metadata WHERE key='schema_version'"
+                ).fetchone(),
+                ("6",),
             )
 
     def test_schema_v5_rejects_missing_bootstrap_issuance_metadata(self):
@@ -2641,6 +2700,31 @@ store.apply(tx)
         chain = HeaderChain(decode_compact_target(bits), header)
         return block, chain
 
+    def test_monetary_integrity_gate_recomputes_fees_and_issuance(self):
+        from src.blackroot_utxo_db import UTXOStore
+
+        block, chain = self._make_replay_genesis()
+        replay_path = Path(self.tempdir.name) / "monetary-integrity.sqlite"
+        store = UTXOStore(replay_path)
+        store.connect_validated_block(block, 0, chain)
+
+        result = store.verify_monetary_integrity(
+            chain, expected_genesis_hash=block.header.hash
+        )
+        self.assertEqual(result["height"], 0)
+        self.assertEqual(result["actual_coinbase_issuance_sats"], 0)
+
+        # A coordinated change to persisted fee accounting must not pass the
+        # combined gate merely because stored issuance is still self-consistent
+        # with the altered fee field. Replay independently derives the true fee.
+        with _managed_sqlite(replay_path) as db:
+            db.execute("UPDATE blocks SET total_fees=1 WHERE height=0")
+        with self.assertRaisesRegex(RuntimeError, "persisted block fee total differs from replay"):
+            store.verify_monetary_integrity(
+                chain, expected_genesis_hash=block.header.hash
+            )
+
+
     def test_active_chain_replay_rebuilds_genesis_utxos(self):
         from src.blackroot_utxo_db import UTXOStore
 
@@ -2697,7 +2781,8 @@ store.apply(tx)
         self.assertEqual(result["height"], 1)
         self.assertEqual(result["tip_hash"], block_one.header.hash.hex())
         self.assertEqual(result["utxo_count"], 2)
-        self.assertEqual(result["subsidy_issued_sats"], block_subsidy(1))
+        self.assertEqual(result["actual_coinbase_issuance_sats"], block_subsidy(1))
+        self.assertEqual(result["scheduled_subsidy_budget_sats"], block_subsidy(1))
 
 
     def test_active_chain_replay_rebuilds_mature_coinbase_spend(self):
@@ -2788,7 +2873,7 @@ store.apply(tx)
         self.assertEqual(result["height"], 101)
         self.assertEqual(result["utxo_count"], 102)
         self.assertEqual(result["fees_sats"], 100)
-        self.assertEqual(result["subsidy_issued_sats"], sum(
+        self.assertEqual(result["actual_coinbase_issuance_sats"], sum(
             block_subsidy(height) for height in range(102)
         ))
 

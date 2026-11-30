@@ -18,7 +18,7 @@ from .blackroot_blocks import Block, validate_block_transactions
 from .blackroot_chain import HeaderChain
 from .blackroot_maturity import UTXOProvenance
 from .blackroot_sqlite import SQLiteTransactionConnection
-from .blackroot_monetary import TOTAL_SUPPLY_CAP, block_subsidy
+from .blackroot_monetary import TOTAL_SUPPLY_CAP, block_subsidy, actual_coinbase_issuance
 
 
 def _validate_active_transaction_order(active_transactions: dict[bytes, tuple[int, int, Transaction]]) -> None:
@@ -42,7 +42,7 @@ def _validate_active_transaction_order(active_transactions: dict[bytes, tuple[in
 
 
 class UTXOStore:
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(
         self,
@@ -103,6 +103,31 @@ class UTXOStore:
 
     def _initialize(self) -> None:
         with self._connection_scope() as db:
+            # A schema-v5 database with any persisted chain/UTXO state cannot
+            # derive actual issuance from the legacy scheduled-budget column.
+            # Reject it before changing journal mode or creating/updating tables.
+            existing_tables = {
+                item[0] for item in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "metadata" in existing_tables:
+                version_row = db.execute(
+                    "SELECT value FROM metadata WHERE key='schema_version'"
+                ).fetchone()
+                if version_row is not None and version_row[0] == "5":
+                    state_tables = (
+                        "utxos", "blocks", "block_transactions", "block_bodies",
+                        "block_undo_spent", "block_undo_created",
+                    )
+                    for table_name in state_tables:
+                        if table_name in existing_tables and db.execute(
+                            f'SELECT COUNT(*) FROM "{table_name}"'
+                        ).fetchone()[0]:
+                            raise RuntimeError(
+                                "schema-v5 migration refuses non-empty state; "
+                                "verified reindex from genesis is required to reconstruct actual coinbase issuance"
+                            )
             if self._external_connection is None:
                 db.execute("PRAGMA journal_mode = WAL")
             db.execute("""
@@ -156,7 +181,7 @@ class UTXOStore:
                     if live or block_count:
                         raise RuntimeError("schema-v4 migration requires a verified reindex from genesis to reconstruct cumulative issuance")
                     if blocks_exist:
-                        db.execute("ALTER TABLE blocks ADD COLUMN subsidy_issued INTEGER NOT NULL DEFAULT 0 CHECK(subsidy_issued >= 0)")
+                        db.execute("ALTER TABLE blocks ADD COLUMN subsidy_budget_sats INTEGER NOT NULL DEFAULT 0 CHECK(subsidy_budget_sats >= 0)")
                     db.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (str(self.SCHEMA_VERSION),))
                 elif row[0] == "1":
                     blocks_exist = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone()
@@ -169,6 +194,19 @@ class UTXOStore:
                     raise RuntimeError("schema-v2 migration requires a verified reindex from genesis to reconstruct UTXO creation MTP")
                 elif row[0] == "3":
                     raise RuntimeError("schema-v3 migration requires a verified reindex from genesis to distinguish unknown creation MTP")
+                elif row[0] == "5":
+                    blocks_exist = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='blocks'").fetchone()
+                    live = db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0]
+                    block_count = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0] if blocks_exist else 0
+                    if live or block_count:
+                        raise RuntimeError("schema-v5 migration refuses non-empty state; verified reindex from genesis is required to reconstruct actual coinbase issuance")
+                    if blocks_exist:
+                        columns = {item[1] for item in db.execute("PRAGMA table_info(blocks)").fetchall()}
+                        if "subsidy_issued" in columns and "subsidy_budget_sats" not in columns:
+                            db.execute("ALTER TABLE blocks RENAME COLUMN subsidy_issued TO subsidy_budget_sats")
+                        if "actual_coinbase_issuance_sats" not in columns:
+                            db.execute("ALTER TABLE blocks ADD COLUMN actual_coinbase_issuance_sats INTEGER NOT NULL DEFAULT 0 CHECK(actual_coinbase_issuance_sats >= 0)")
+                    db.execute("UPDATE metadata SET value=? WHERE key='schema_version'", (str(self.SCHEMA_VERSION),))
                 else:
                     raise RuntimeError("unsupported UTXO database schema version")
             # Accounting only: this counter is not a genesis-initialization
@@ -197,9 +235,16 @@ class UTXOStore:
                     header BLOB NOT NULL,
                     tx_count INTEGER NOT NULL CHECK(tx_count > 0),
                     total_fees INTEGER NOT NULL CHECK(total_fees >= 0),
-                    subsidy_issued INTEGER NOT NULL CHECK(subsidy_issued >= 0)
+                    subsidy_budget_sats INTEGER NOT NULL CHECK(subsidy_budget_sats >= 0),
+                    actual_coinbase_issuance_sats INTEGER NOT NULL CHECK(actual_coinbase_issuance_sats >= 0)
                 )
             """)
+            block_columns = {item[1] for item in db.execute("PRAGMA table_info(blocks)").fetchall()}
+            if "actual_coinbase_issuance_sats" not in block_columns:
+                existing_blocks = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
+                if existing_blocks:
+                    raise RuntimeError("cannot infer actual coinbase issuance for existing blocks; verified reindex from genesis is required")
+                db.execute("ALTER TABLE blocks ADD COLUMN actual_coinbase_issuance_sats INTEGER NOT NULL DEFAULT 0 CHECK(actual_coinbase_issuance_sats >= 0)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS block_transactions (
                     height INTEGER NOT NULL REFERENCES blocks(height) ON DELETE CASCADE,
@@ -404,7 +449,7 @@ class UTXOStore:
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         with self._connection_scope() as db:
-            issued = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()[0]
+            issued = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()[0]
             bootstrap_row = db.execute(
                 "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
             ).fetchone()
@@ -429,12 +474,15 @@ class UTXOStore:
                 )
             active_block_count = db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0]
             issuance_rows = db.execute(
-                "SELECT height, subsidy_issued FROM blocks ORDER BY height"
+                "SELECT height, subsidy_budget_sats, actual_coinbase_issuance_sats "
+                "FROM blocks ORDER BY height"
             ).fetchall()
-            for height, recorded_issuance in issuance_rows:
-                expected_issuance = block_subsidy(height)
-                if expected_issuance != recorded_issuance:
+            for height, recorded_budget, recorded_actual in issuance_rows:
+                expected_budget = block_subsidy(height)
+                if expected_budget != recorded_budget:
                     raise RuntimeError("stored per-block subsidy budget does not match consensus schedule")
+                if recorded_actual < 0 or recorded_actual > recorded_budget:
+                    raise RuntimeError("stored actual coinbase issuance is outside the scheduled subsidy budget")
             blocks = db.execute(
                 "SELECT height, block_hash, prev_hash, header, tx_count FROM blocks ORDER BY height"
             ).fetchall()
@@ -492,6 +540,20 @@ class UTXOStore:
                 from .blackroot_transactions import merkle_root
                 if merkle_root(tx.txid for tx in reconstructed.transactions) != reconstructed.header.merkle_root:
                     raise RuntimeError("persisted active block transactions do not match the header merkle root")
+                stored_accounting = db.execute(
+                    "SELECT total_fees, actual_coinbase_issuance_sats FROM blocks WHERE height=?",
+                    (height,),
+                ).fetchone()
+                if stored_accounting is None:
+                    raise RuntimeError("persisted block accounting row is missing")
+                stored_fees, stored_actual = stored_accounting
+                expected_actual = max(
+                    0,
+                    sum(output.value for output in reconstructed.transactions[0].outputs)
+                    - stored_fees,
+                )
+                if expected_actual != stored_actual:
+                    raise RuntimeError("stored actual coinbase issuance does not match coinbase outputs and fee accounting")
                 from .blackroot_blocks import is_coinbase
                 if (
                     not is_coinbase(reconstructed.transactions[0])
@@ -690,9 +752,15 @@ class UTXOStore:
                 )
 
     def issued_subsidy(self) -> int:
-        """Return cumulative newly issued subsidy on the active persisted chain."""
+        """Return cumulative actual net coinbase issuance on the active persisted chain."""
         with self._connection_scope() as db:
-            row = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()
+            row = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()
+        return row[0]
+
+    def scheduled_subsidy_budget(self) -> int:
+        """Return cumulative scheduled subsidy budget (not actual issuance)."""
+        with self._connection_scope() as db:
+            row = db.execute("SELECT COALESCE(SUM(subsidy_budget_sats), 0) FROM blocks").fetchone()
         return row[0]
 
     def issued_total(self) -> int:
@@ -702,7 +770,7 @@ class UTXOStore:
                 "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
             ).fetchone()[0])
             subsidy = db.execute(
-                "SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks"
+                "SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks"
             ).fetchone()[0]
         return bootstrap + subsidy
 
@@ -835,21 +903,25 @@ class UTXOStore:
             updated, fees = validate_block_transactions(
                 block, parent, height, provenance, median_time_past
             )
-            subsidy_issued = block_subsidy(height)
-            already_issued = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()[0]
+            subsidy_budget_sats = block_subsidy(height)
+            coinbase_output_total = sum(output.value for output in block.transactions[0].outputs)
+            actual_issued = actual_coinbase_issuance(
+                coinbase_output_total, fees, subsidy_budget_sats
+            )
+            already_issued = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()[0]
             bootstrap_issued = int(db.execute("SELECT value FROM metadata WHERE key='bootstrap_issued_sats'").fetchone()[0])
-            if bootstrap_issued + already_issued + subsidy_issued > TOTAL_SUPPLY_CAP:
-                raise ValueError("cumulative subsidy issuance exceeds total supply cap")
+            if bootstrap_issued + already_issued + actual_issued > TOTAL_SUPPLY_CAP:
+                raise ValueError("cumulative subsidy issuance (actual coinbase issuance) exceeds total supply cap")
             created_mtp = median_time_past
             updated_provenance = self._advance_provenance(block, provenance, height, created_mtp)
             if set(updated) != set(updated_provenance):
                 raise RuntimeError("UTXO/provenance state diverged")
 
             db.execute(
-                "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_issued) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_budget_sats, actual_coinbase_issuance_sats) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                 (height, block.header.hash, block.header.prev_hash,
-                 block.header.serialize(), len(block.transactions), fees, subsidy_issued),
+                 block.header.serialize(), len(block.transactions), fees, subsidy_budget_sats, actual_issued),
             )
 
             # Record inverse operations before committing the new UTXO set.
@@ -1233,21 +1305,25 @@ class UTXOStore:
                 updated, fees = validate_block_transactions(
                     block, parent, height, provenance, median_time_past
                 )
-                subsidy_issued = block_subsidy(height)
-                already_issued = db.execute("SELECT COALESCE(SUM(subsidy_issued), 0) FROM blocks").fetchone()[0]
+                subsidy_budget_sats = block_subsidy(height)
+                coinbase_output_total = sum(output.value for output in block.transactions[0].outputs)
+                actual_issued = actual_coinbase_issuance(
+                    coinbase_output_total, fees, subsidy_budget_sats
+                )
+                already_issued = db.execute("SELECT COALESCE(SUM(actual_coinbase_issuance_sats), 0) FROM blocks").fetchone()[0]
                 bootstrap_issued = int(db.execute("SELECT value FROM metadata WHERE key='bootstrap_issued_sats'").fetchone()[0])
-                if bootstrap_issued + already_issued + subsidy_issued > TOTAL_SUPPLY_CAP:
-                    raise ValueError("cumulative subsidy issuance exceeds total supply cap")
+                if bootstrap_issued + already_issued + actual_issued > TOTAL_SUPPLY_CAP:
+                    raise ValueError("cumulative subsidy issuance (actual coinbase issuance) exceeds total supply cap")
                 created_mtp = median_time_past
                 updated_provenance = self._advance_provenance(block, provenance, height, created_mtp)
                 if set(updated) != set(updated_provenance):
                     raise RuntimeError("UTXO/provenance state diverged")
 
                 db.execute(
-                    "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_issued) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_budget_sats, actual_coinbase_issuance_sats) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                     (height, block.header.hash, block.header.prev_hash,
-                     block.header.serialize(), len(block.transactions), fees, subsidy_issued),
+                     block.header.serialize(), len(block.transactions), fees, subsidy_budget_sats, actual_issued),
                 )
                 for tx in block.transactions[1:]:
                     for txin in tx.inputs:
@@ -1290,6 +1366,26 @@ class UTXOStore:
             return None if tip is None else (tip[0], bytes(tip[1]))
 
 
+    def verify_monetary_integrity(
+        self,
+        header_chain: HeaderChain,
+        *,
+        expected_genesis_hash: bytes,
+    ) -> dict[str, int | str]:
+        """Run strict storage checks and independent active-chain monetary replay.
+
+        Unlike verify_integrity() alone, this gate recomputes transaction fees
+        from validated block bodies and derives actual coinbase issuance from
+        those fees. It is a local accounting/storage check only: it does not
+        establish production consensus completeness, network identity, an
+        authenticated genesis manifest, or Mainnet readiness.
+        """
+        self.verify_integrity(require_authenticated_bootstrap=True)
+        return self.verify_active_chain_replay(
+            header_chain, expected_genesis_hash=expected_genesis_hash
+        )
+
+
     def verify_active_chain_replay(
         self,
         header_chain: HeaderChain,
@@ -1322,7 +1418,7 @@ class UTXOStore:
                 raise RuntimeError("HeaderChain genesis does not match expected genesis hash")
 
             rows = db.execute(
-                "SELECT height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_issued "
+                "SELECT height, block_hash, prev_hash, header, tx_count, total_fees, subsidy_budget_sats, actual_coinbase_issuance_sats "
                 "FROM blocks ORDER BY height"
             ).fetchall()
             if not rows:
@@ -1345,7 +1441,7 @@ class UTXOStore:
             for expected_height, row in enumerate(rows):
                 (
                     height, stored_hash, stored_parent, stored_header,
-                    tx_count, stored_fees, stored_subsidy,
+                    tx_count, stored_fees, stored_subsidy, stored_actual_issuance,
                 ) = row
                 stored_hash = bytes(stored_hash)
                 stored_parent = bytes(stored_parent)
@@ -1396,8 +1492,15 @@ class UTXOStore:
                 if stored_fees != computed_fees:
                     raise RuntimeError("persisted block fee total differs from replay")
                 if stored_subsidy != expected_subsidy:
-                    raise RuntimeError("persisted block subsidy differs from consensus schedule")
-                total_issuance += expected_subsidy
+                    raise RuntimeError("persisted block subsidy budget differs from consensus schedule")
+                expected_actual_issuance = actual_coinbase_issuance(
+                    sum(output.value for output in block.transactions[0].outputs),
+                    computed_fees,
+                    expected_subsidy,
+                )
+                if stored_actual_issuance != expected_actual_issuance:
+                    raise RuntimeError("persisted actual coinbase issuance differs from replay")
+                total_issuance += expected_actual_issuance
                 total_fees += computed_fees
                 if total_issuance > TOTAL_SUPPLY_CAP:
                     raise RuntimeError("active-chain replay exceeds total supply cap")
@@ -1505,7 +1608,8 @@ class UTXOStore:
                 "height": len(rows) - 1,
                 "tip_hash": expected_parent.hex(),
                 "utxo_count": len(replay_utxos),
-                "subsidy_issued_sats": total_issuance,
+                "actual_coinbase_issuance_sats": total_issuance,
+                "scheduled_subsidy_budget_sats": self.scheduled_subsidy_budget(),
                 "fees_sats": total_fees,
             }
 
