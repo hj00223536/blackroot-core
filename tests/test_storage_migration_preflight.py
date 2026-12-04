@@ -831,7 +831,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             snapshot_legacy_node_databases(
                 self.header, self.utxo, self.journal, out
             )
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertTrue((out / ".blackroot-node.lock").is_file())
 
     def test_all_store_snapshot_refuses_existing_destination_before_any_copy(self):
         out = self.root / "snapshots"
