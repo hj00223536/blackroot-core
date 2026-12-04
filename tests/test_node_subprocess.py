@@ -189,7 +189,7 @@ class SeparateProcessNodeSmokeTests(unittest.TestCase):
 
             # Simulate an untrusted bootstrap balance in a correctly identity-bound
             # syntactically valid local node database.
-            store = UTXOStore(database)
+            store = UTXOStore(database, _allow_standalone=True)
             store.add_genesis_output(
                 OutPoint(bytes.fromhex("88" * 32), 0),
                 TxOutput(1, b"unverified-bootstrap"),
