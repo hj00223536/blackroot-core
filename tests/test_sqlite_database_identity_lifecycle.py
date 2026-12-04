@@ -146,6 +146,34 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
 
         self.assertEqual(database_snapshot(self.database), before)
 
+    def test_orphan_wal_sidecar_is_rejected_without_creating_database(self):
+        wal = Path(str(self.database) + "-wal")
+        wal.write_bytes(b"orphan wal")
+        before = database_snapshot(self.database)
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "sidecars exist without the main database"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("orphan WAL must not initialize a database")
+        self.assertEqual(database_snapshot(self.database), before)
+
+    def test_empty_database_with_sidecar_is_rejected_without_mutation(self):
+        self.database.write_bytes(b"")
+        wal = Path(str(self.database) + "-wal")
+        wal.write_bytes(b"orphan wal")
+        Path(str(self.database) + "-shm").write_bytes(b"orphan shm")
+        before = database_snapshot(self.database)
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "empty database has SQLite sidecars"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("empty database with sidecars must not initialize")
+        self.assertEqual(database_snapshot(self.database), before)
+
     def test_identity_enforcement_requires_held_directory_lock(self):
         with self.assertRaisesRegex(RuntimeError, "held data-directory lock"):
             with SQLiteTransactionCoordinator(
