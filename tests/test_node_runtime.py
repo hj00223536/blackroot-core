@@ -268,6 +268,15 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNone(self.state.utxos.tip())
 
+    async def test_runtime_sync_store_rejects_foreign_header_chain_for_reorganization(self):
+        from src.blackroot_chain import HeaderChain
+
+        foreign = HeaderChain(POW_LIMIT, self.state.headers.chain.get(0))
+        with self.assertRaisesRegex(ValueError, "not the node state's validated chain"):
+            self.runtime.sync.store.reorganize_to_best(foreign)
+        self.assertIsNone(self.state.utxos.tip())
+        self.assertFalse(self.state.recovery_journal.pending())
+
     async def test_runtime_sync_store_routes_fork_activation_through_node_state(self):
         adapter = self.runtime.sync.store
         calls = []
