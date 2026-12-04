@@ -160,3 +160,19 @@ The first full CI attempt after this gate found remaining compatibility fixtures
 - Independent security review remains mandatory.
 
 This green CI result validates the tested branch state only. It does not authorize merge, production deployment, or Mainnet. Network identity, genesis, magic, protocol, ports, consensus, and monetary policy remain unchanged.
+
+
+## Concurrent initialization regression test — 2026-12-04
+
+A process-level regression test now exercises two independent processes opening the same empty data directory at the same time. The directory lock is intentionally non-blocking: one process may acquire it while the other is rejected with the explicit "another BLACKROOT node already holds data directory" error. After the winner exits, a retry must open the already initialized database, validate the same canonical identity, and leave exactly one complete identity record. The test does not weaken the lock into a waiting lock.
+
+CI on PR head `b2156f7a2e9a87fdc155f3a931effbbd18aed470` is green:
+- Python 3.12 reference suite: 864 tests; SQLite resource-warning check exit code 0.
+- Python 3.13 reference suite: 864 tests; SQLite resource-warning check exit code 0.
+- P2P v2 focused tests: passed on Python 3.12 and 3.13.
+- Independent Node.js 22 genesis vectors: passed.
+- Static wallet security guard: passed.
+
+The earlier byte-for-byte rejection tests in `tests/test_sqlite_database_identity_lifecycle.py` cover mismatched, malformed, unbound, orphan-WAL, WAL-without-SHM, empty-with-sidecar, and rollback-journal states by comparing the main database and all four SQLite file paths (main, WAL, SHM, rollback journal) before and after rejection. This is test evidence for the exercised fixtures, not a general proof against every filesystem race.
+
+The remaining production blockers are unchanged: standalone store constructors remain writable prototype/test/offline APIs; the private legacy opt-in is not a security boundary; the full offline writer inventory and independent security review remain outstanding. No merge or Mainnet launch is authorized.
