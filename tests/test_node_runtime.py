@@ -516,6 +516,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             POW_LIMIT,
             genesis,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         remote_manager = PeerManager(
             magic=MAGIC,
