@@ -191,3 +191,24 @@ The production `PersistentNodeState.open_locked(...)` path already injects the s
 Regression tests were added for all three store classes: a default standalone constructor must raise before the target database file is created. Existing offline/test fixtures were updated to pass the explicit opt-in. Relevant test modules updated include the persistent header store, recovery journal coordinator, UTXO store, persistent node state, UTXO reorganization integration, SQLite crash recovery/online backup, and reorg process-crash recovery tests.
 
 Important limitation: `_allow_standalone=True` is a compatibility switch, not a security boundary against arbitrary in-process Python code. CI for this new constructor gate has not yet been confirmed green. Do not merge or deploy until all remaining direct call sites are inventoried, full CI is green, and independent security review is complete.
+
+
+## CI failure analysis and test-fixture correction
+
+The first CI run after enabling the default-deny constructor gates exposed missed standalone UTXO test fixtures:
+
+- Python 3.12 and 3.13 each ran 867 tests and failed with 71 errors caused by direct `UTXOStore(path)` calls in test-only fixtures that had not yet opted in.
+- P2P v2 focused tests failed for the same reason in `tests/test_p2p_service_reorg_loopback.py`.
+- Independent Node.js 22 Genesis vectors and the static wallet security guard passed.
+
+The missing test-only opt-ins have now been added to:
+- `tests/test_node_subprocess.py`
+- `tests/test_p2p_reorg_sync.py`
+- `tests/test_p2p_service_reorg_loopback.py`
+- `tests/test_persistent_blocks.py`
+- `tests/test_reorg_atomicity.py`
+- `tests/test_validated_connection.py`
+
+A source inspection at the latest branch head confirms each direct standalone constructor in those six modules now explicitly passes `_allow_standalone=True`. The default-deny behavior in production constructors is unchanged.
+
+**Verification status:** a fresh workflow run for the latest correction commit has not yet appeared in the GitHub Actions run listing. Therefore these corrections are not yet certified; rerun and green results on both Python versions remain required. Keep PR #32 draft/unmerged.
