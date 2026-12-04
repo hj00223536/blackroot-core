@@ -633,8 +633,9 @@ def validate_coordinated_staging_database(
     require_import_manifest: bool = False,
     verify_manifest_counts: bool = False,
     adjusted_time_provider=None,
+    identity_binding=None,
 ) -> dict:
-    """Reopen a staged DB through the real coordinated node stores.
+    """Reopen a staged DB through the locked, identity-bound node lifecycle.
 
     The caller must supply the expected network parameters from a trusted
     configuration. This function never creates or changes network parameters
@@ -651,6 +652,8 @@ def validate_coordinated_staging_database(
 
     if verify_manifest_counts and not require_import_manifest:
         raise ValueError("verify_manifest_counts requires require_import_manifest=True")
+    if identity_binding is None:
+        raise ValueError("staging validation requires an explicit trusted database identity binding")
 
     if require_import_manifest:
         manifest_db = _readonly_connection(path)
@@ -713,6 +716,8 @@ def validate_coordinated_staging_database(
 
     state = PersistentNodeState.open_coordinated(
         path, pow_limit, genesis,
+        data_dir=path.parent,
+        identity_binding=identity_binding,
         adjusted_time_provider=adjusted_time_provider,
     )
     try:
