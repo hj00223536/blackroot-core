@@ -325,6 +325,11 @@ class SQLiteSnapshotTests(unittest.TestCase):
         before = source.read_bytes()
         report = create_consistent_sqlite_snapshot(source, destination)
         self.assertEqual(report["status"], "snapshot_created")
+        # Snapshot targets are reserved and opened while holding the same
+        # private-directory lock used by node storage writers.
+        lock_path = self.root / ".blackroot-node.lock"
+        self.assertTrue(lock_path.is_file())
+        self.assertEqual(lock_path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(
             report["snapshot_sha256"],
             hashlib.sha256(destination.read_bytes()).hexdigest(),
