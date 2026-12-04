@@ -256,13 +256,35 @@ with DataDirectoryLock(directory) as lock:
             for _ in range(2)
         ]
         results = [process.communicate(timeout=20) for process in processes]
-        self.assertEqual(
-            [process.returncode for process in processes],
-            [0, 0],
+        returncodes = [process.returncode for process in processes]
+        self.assertIn(0, returncodes)
+        self.assertTrue(
+            all(code in (0, 1) for code in returncodes),
             msg="\n".join(
                 f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
                 for process, (stdout, stderr) in zip(processes, results)
             ),
+        )
+        for process, (stdout, stderr) in zip(processes, results):
+            if process.returncode == 1:
+                self.assertIn(
+                    "another BLACKROOT node already holds data directory",
+                    stderr,
+                )
+
+        # The non-blocking directory lock intentionally rejects a concurrent
+        # opener. Once the first process exits, retrying must validate and
+        # reuse the identity-bound database rather than initialize it again.
+        retry = subprocess.run(
+            [sys.executable, "-c", script, str(self.directory)],
+            cwd=repository_root,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(
+            retry.returncode, 0,
+            msg=f"stdout={retry.stdout}\nstderr={retry.stderr}",
         )
 
         connection = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)
