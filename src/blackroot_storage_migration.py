@@ -12,6 +12,9 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
+from .blackroot_data_dir_lock import DataDirectoryLock
+from .blackroot_database_identity import DatabaseIdentityBinding
+
 
 _REQUIRED_TABLES = {
     "header": {"header_metadata", "headers"},
@@ -354,8 +357,9 @@ def import_snapshot_set_to_coordinated_database(
     *,
     batch_size: int = 512,
     adjusted_time_provider=None,
+    identity_binding: DatabaseIdentityBinding | None = None,
 ) -> dict:
-    """Copy a validated three-snapshot set into a new, exclusive SQLite file.
+    """Copy a validated snapshot set into a locked, identity-bound SQLite file.
 
     This creates a staging database only. It preserves table/index CREATE SQL
     and row values, never overwrites a destination, and never writes sources.
@@ -363,6 +367,8 @@ def import_snapshot_set_to_coordinated_database(
     """
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
+    if not isinstance(identity_binding, DatabaseIdentityBinding):
+        raise TypeError("staged import requires an explicit DatabaseIdentityBinding")
     sources = {
         "header": Path(header_snapshot_path).expanduser().resolve(strict=True),
         "utxo": Path(utxo_snapshot_path).expanduser().resolve(strict=True),
@@ -390,11 +396,14 @@ def import_snapshot_set_to_coordinated_database(
         raise RuntimeError("source schema uses reserved blackroot_import_manifest name")
     source_hashes = {kind: _sha256_file(path) for kind, path in sources.items()}
 
-    descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(descriptor)
+    destination_lock = DataDirectoryLock(parent).acquire()
+    descriptor = None
     target: sqlite3.Connection | None = None
     source_dbs: dict[str, sqlite3.Connection] = {}
     try:
+        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+        descriptor = None
         # Open incrementally so an exception opening a later source does
         # not orphan earlier read-only connections before assignment completes.
         for kind, source_path in sources.items():
@@ -404,6 +413,14 @@ def import_snapshot_set_to_coordinated_database(
         target.execute("PRAGMA busy_timeout=10000")
         target.execute("PRAGMA synchronous=FULL")
         target.execute("BEGIN IMMEDIATE")
+        target.execute(
+            "CREATE TABLE blackroot_database_identity "
+            "(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"
+        )
+        target.executemany(
+            "INSERT INTO blackroot_database_identity(key, value) VALUES(?, ?)",
+            identity_binding.to_metadata().items(),
+        )
 
         for item in plan["objects"]:
             if item["type"] == "table":
@@ -515,6 +532,8 @@ def import_snapshot_set_to_coordinated_database(
             ],
         }
     except BaseException:
+        if descriptor is not None:
+            os.close(descriptor)
         for source in source_dbs.values():
             source.close()
         if target is not None:
@@ -532,6 +551,8 @@ def import_snapshot_set_to_coordinated_database(
             except FileNotFoundError:
                 pass
         raise
+    finally:
+        destination_lock.release()
 
 
 def inspect_staged_import_artifact(database_path: str | Path) -> dict:
