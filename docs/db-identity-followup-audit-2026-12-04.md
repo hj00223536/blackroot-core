@@ -60,3 +60,30 @@ No network identity, genesis, magic, protocol, ports, consensus, or monetary pol
 
 
 A subsequent CI run found one import-manifest inventory mismatch because the newly managed identity table was being counted as a copied source table. The validator now excludes both the import receipt and the separately managed identity table from the source-table inventory comparison. This fix is at commit `fee8ce9fe8423de7efe9cfef743b016d8461efb7`; a fresh full CI run against the updated branch head is still required.
+
+## Follow-up implementation and CI — 2026-12-04
+
+The current PR head after the snapshot lifecycle changes is `134724650dc8eebb9ee0189f170fa2a06895b4e6`.
+
+- `create_consistent_sqlite_snapshot` now acquires the destination directory's `DataDirectoryLock` before reserving/opening the snapshot file and holds it through connection close and failure cleanup.
+- The reserved destination is checked as a regular file owned by the current user with exactly one hard link; unsafe parent-directory permissions fail closed.
+- Snapshot test fixtures now explicitly use private mode-0700 directories. Negative tests prove group/world-accessible destination directories are rejected before a snapshot or lock file is created.
+- Failure-path tests assert that no partial SQLite snapshot remains while the persistent lock file remains in place. The lock file is intentionally not unlinked after use because unlinking a live/persistent lock can create split-lock races.
+
+CI on this head:
+- Python 3.12 reference suite: 862 tests passed; SQLite resource-warning check exit code 0.
+- Python 3.13 reference suite: 862 tests passed; SQLite resource-warning check exit code 0.
+- P2P v2 focused tests: passed on Python 3.12 and 3.13.
+- Independent Node.js 22 genesis vectors: passed.
+- Static wallet security guard: passed.
+
+Earlier failed runs on intermediate heads exposed test-fixture assumptions about directory permissions and persistent lock-file retention; these were corrected without weakening the directory permission checks or removing the persistent lock. The final tested head above is green.
+
+## Remaining unclosed items
+
+- Standalone `UTXOStore(path)`, `PersistentHeaderStore(path, ...)`, and `NodeRecoveryJournal(path)` still expose writable standalone constructors for compatibility/tests. They remain explicitly excluded from production node startup; enforce that exclusion or gate these constructors before any production launch.
+- Complete an entrypoint-by-entrypoint audit of offline replay, snapshot, and migration writers; do not infer safety from source read-only inspection.
+- Add focused tests for concurrent destination initialization and byte-for-byte preservation of main DB, WAL, SHM, and rollback-journal files when identity preflight rejects a database.
+- Obtain independent security review of path/sidecar races, lock ownership, SQLite WAL behavior, and identity binding.
+
+No network identity, genesis, magic, protocol, ports, consensus, or monetary policy was changed. PR #32 remains draft and unmerged. No Mainnet launch is authorized.
