@@ -209,6 +209,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
         state = PersistentNodeState(
             root / "headers.sqlite", root / "utxos.sqlite",
             POW_LIMIT, self.state.headers.chain.get(0),
+            _allow_legacy_standalone=True,
         )
         try:
             with self.assertRaisesRegex(ValueError, "requires the node state's adjusted-time provider"):
@@ -416,6 +417,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             POW_LIMIT,
             genesis,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         self.assertEqual(
             reopened_state.utxos.tip(),
