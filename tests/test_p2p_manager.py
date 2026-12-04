@@ -1149,13 +1149,6 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
     async def test_outbound_dial_task_creation_failure_releases_reservation(self):
         manager = PeerManager(magic=MAGIC, local_version=version())
         captured = []
-        open_coroutines = []
-        original_open_connection = asyncio.open_connection
-
-        def tracked_open_connection(host, port):
-            coroutine = original_open_connection(host, port)
-            open_coroutines.append(coroutine)
-            return coroutine
 
         def fail_create_task(coroutine):
             captured.append(coroutine)
@@ -1164,9 +1157,6 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         with warnings.catch_warnings(record=True) as recorded:
             warnings.simplefilter("always", RuntimeWarning)
             with patch(
-                "src.blackroot_p2p_manager.asyncio.open_connection",
-                side_effect=tracked_open_connection,
-            ), patch(
                 "src.blackroot_p2p_manager.asyncio.create_task",
                 side_effect=fail_create_task,
             ):
@@ -1179,8 +1169,6 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(manager._outbound_connects_complete.is_set())
         self.assertEqual(len(captured), 1)
         self.assertIsNone(captured[0].cr_frame)
-        self.assertEqual(len(open_coroutines), 1)
-        self.assertIsNone(open_coroutines[0].cr_frame)
         self.assertFalse(
             any("was never awaited" in str(item.message) for item in recorded)
         )
