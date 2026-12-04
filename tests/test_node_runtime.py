@@ -9,6 +9,8 @@ from src.blackroot_consensus import COIN, check_proof_of_work, decode_compact_ta
 from src.blackroot_node_runtime import BlackrootNodeRuntime
 from src.blackroot_node import wait_for_peer_handshake
 from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_manager import PeerManager
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
@@ -117,6 +119,14 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.state.headers.chain.get(0),
             adjusted_time_provider=lambda: 1_800_000_100,
             require_authenticated_bootstrap=True,
+            identity_binding=DatabaseIdentityBinding(
+                schema_version=UTXOStore.SCHEMA_VERSION,
+                network_id=bytes.fromhex("42" * 32),
+                message_magic=MAGIC,
+                protocol_version=1,
+                genesis_hash=self.state.headers.chain.get(0).hash,
+                pow_limit=POW_LIMIT,
+            ),
         )
         manager = PeerManager(
             magic=MAGIC,
