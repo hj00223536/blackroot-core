@@ -14,9 +14,22 @@ from src.blackroot_chain import BlockHeader, ZERO_HASH
 from src.blackroot_consensus import block_subsidy, check_proof_of_work, decode_compact_target
 from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 
 BITS = 0x207FFFFF
 POW_LIMIT = decode_compact_target(BITS)
+
+
+def database_identity_binding(genesis_header, pow_limit):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=bytes.fromhex("42" * 32),
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=genesis_header.hash,
+        pow_limit=pow_limit,
+    )
 
 CHILD = r"""
 import os
@@ -27,8 +40,11 @@ from src.blackroot_chain import BlockHeader
 from src.blackroot_consensus import block_subsidy, check_proof_of_work, decode_compact_target
 from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 
 root = Path(sys.argv[1])
+
 mode = sys.argv[2]
 bits = 0x207FFFFF
 limit = decode_compact_target(bits)
@@ -40,6 +56,16 @@ def mine(previous, merkle, timestamp):
             return header
     raise RuntimeError("nonce search exhausted")
 
+def database_identity_binding(genesis_header, pow_limit):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=bytes.fromhex("42" * 32),
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=genesis_header.hash,
+        pow_limit=pow_limit,
+    )
+
 def make_block(previous, height, timestamp):
     tx = Transaction(
         1,
@@ -50,7 +76,7 @@ def make_block(previous, height, timestamp):
     return Block(mine(previous, merkle_root([tx.txid]), timestamp), (tx,))
 
 genesis = make_block(bytes(32), 0, 1)
-state = PersistentNodeState.open_locked(root, root / "node.sqlite", limit, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+state = PersistentNodeState.open_locked(root, root / "node.sqlite", limit, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, limit))
 candidate = make_block(genesis.header.hash, 1, 2)
 if mode in ("during_transaction", "after_commit"):
     state.add_header(candidate.header)
@@ -139,7 +165,7 @@ class CoordinatedNodeStateProcessCrashTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             genesis = make_block(ZERO_HASH, 0, 1)
-            initial = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            initial = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             initial.connect_best_block(genesis, 0)
             initial.close()
 
@@ -156,7 +182,7 @@ class CoordinatedNodeStateProcessCrashTests(unittest.TestCase):
                 msg=f"child stdout={completed.stdout!r} stderr={completed.stderr!r}",
             )
 
-            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             try:
                 candidate = make_block(genesis.header.hash, 1, 2)
                 self.assertFalse(reopened.recovery_journal.pending())
@@ -183,7 +209,7 @@ class CoordinatedNodeStateProcessCrashTests(unittest.TestCase):
                 completed.returncode, 77,
                 msg=f"child stdout={completed.stdout!r} stderr={completed.stderr!r}",
             )
-            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             try:
                 old = make_block(genesis.header.hash, 1, 2)
                 side_one = make_block(genesis.header.hash, 1, 3)
@@ -210,7 +236,7 @@ class CoordinatedNodeStateProcessCrashTests(unittest.TestCase):
                 completed.returncode, 80,
                 msg=f"child stdout={completed.stdout!r} stderr={completed.stderr!r}",
             )
-            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             try:
                 old = make_block(genesis.header.hash, 1, 2)
                 side_one = make_block(genesis.header.hash, 1, 3)
@@ -257,8 +283,19 @@ from pathlib import Path
 from src.blackroot_chain import BlockHeader
 from src.blackroot_consensus import decode_compact_target
 from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 root, ready, attempted, result = map(Path, sys.argv[1:])
 bits = 0x207FFFFF
+def database_identity_binding(genesis_header, pow_limit):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=bytes.fromhex("42" * 32),
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=genesis_header.hash,
+        pow_limit=pow_limit,
+    )
 # Reconstruct the deterministic genesis header used by the first process.
 from src.blackroot_blocks import Block, COINBASE_INDEX, ZERO_TXID
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
@@ -276,7 +313,7 @@ attempted.write_text("opening coordinated state while writer holds lock")
 deadline = time.monotonic() + 25
 while True:
     try:
-        state = PersistentNodeState.open_locked(root, root / "node.sqlite", limit, genesis_header, adjusted_time_provider=lambda: 1_000_000)
+        state = PersistentNodeState.open_locked(root, root / "node.sqlite", limit, genesis_header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis_header, limit))
         break
     except RuntimeError as exc:
         if "another BLACKROOT node" not in str(exc) or time.monotonic() >= deadline:
@@ -332,7 +369,7 @@ finally:
             from src.blackroot_consensus import decode_compact_target
             from src.blackroot_node_state import PersistentNodeState
             genesis = make_block(ZERO_HASH, 0, 1)
-            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             try:
                 side_one = make_block(genesis.header.hash, 1, 3)
                 side_two = make_block(side_one.header.hash, 2, 4)
@@ -358,7 +395,7 @@ finally:
                 completed.returncode, 78,
                 msg=f"child stdout={completed.stdout!r} stderr={completed.stderr!r}",
             )
-            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+            reopened = PersistentNodeState.open_locked(root, root / "node.sqlite", POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000, identity_binding=database_identity_binding(genesis.header, POW_LIMIT))
             try:
                 side_one = make_block(genesis.header.hash, 1, 3)
                 side_two = make_block(side_one.header.hash, 2, 4)
