@@ -84,6 +84,31 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
 
         self.assertEqual(database_snapshot(self.database), before)
 
+    def test_malformed_identity_metadata_is_rejected_without_mutation(self):
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "CREATE TABLE blackroot_database_identity "
+                "(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"
+            )
+            connection.execute(
+                "INSERT INTO blackroot_database_identity(key, value) VALUES('network_id', '00')"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        before = database_snapshot(self.database)
+
+        with self.held_lock() as lock:
+            with self.assertRaises(ValueError):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("malformed identity metadata must not open")
+
+        self.assertEqual(database_snapshot(self.database), before)
+
     def test_mismatched_identity_is_rejected_without_mutation(self):
         with self.held_lock() as lock:
             with SQLiteTransactionCoordinator(
