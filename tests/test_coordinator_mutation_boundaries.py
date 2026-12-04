@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from src.blackroot_sqlite import SQLiteTransactionCoordinator
-from src.blackroot_transactions import OutPoint, Transaction, TxOutput
+from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput
 from src.blackroot_utxo_db import UTXOStore
 
 
@@ -14,7 +14,7 @@ class CoordinatorMutationBoundaryTests(unittest.TestCase):
             with SQLiteTransactionCoordinator(path) as coordinator:
                 with coordinator.transaction() as connection:
                     store = UTXOStore(path, connection=connection, _allow_standalone=True)
-                    with self.assertRaisesRegex(RuntimeError, "add_genesis_output.*not yet"):
+                    with self.assertRaisesRegex(RuntimeError, "bootstrap issuance.*not yet"):
                         store.add_genesis_output(
                             OutPoint(bytes.fromhex("11" * 32), 0),
                             TxOutput(100, b"bootstrap"),
@@ -29,7 +29,7 @@ class CoordinatorMutationBoundaryTests(unittest.TestCase):
                 with coordinator.transaction() as connection:
                     store = UTXOStore(path, connection=connection, _allow_standalone=True)
                     with self.assertRaisesRegex(RuntimeError, "apply.*not yet"):
-                        store.apply(Transaction(1, (), ()))
+                        store.apply(Transaction(1, (TxInput(OutPoint(bytes.fromhex("22" * 32), 0)),), (TxOutput(1, b"x"),)))
                     self.assertEqual(store.count(), 0)
                     self.assertEqual(store.issued_total(), 0)
 
