@@ -7,7 +7,6 @@ normative protocol specification or a production node launcher.
 from __future__ import annotations
 
 import ipaddress
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +16,7 @@ from .blackroot_consensus import check_proof_of_work, decode_compact_target
 from .blackroot_p2p import DEFAULT_MAX_PAYLOAD
 from .blackroot_p2p_handshake import VersionMessage
 from .blackroot_p2p_manager import PeerManager
+from .blackroot_network_identity import NetworkIdentity
 
 
 def _reject_duplicate_json_keys(pairs):
@@ -43,7 +43,8 @@ def _decode_lower_hex(value: object, field: str, length: int) -> bytes:
 class TestnetConfig:
     """A fully explicit testnet identity and bounded local P2P configuration."""
 
-    network_id: str
+    network_name: str
+    network_id: NetworkIdentity
     message_magic: bytes
     protocol_version: int
     genesis_header: BlockHeader
@@ -54,12 +55,14 @@ class TestnetConfig:
     max_payload: int = DEFAULT_MAX_PAYLOAD
 
     def __post_init__(self) -> None:
-        if not isinstance(self.network_id, str) or not self.network_id.strip():
-            raise ValueError("network_id must be non-empty")
-        if self.network_id != self.network_id.strip() or not self.network_id.isprintable():
-            raise ValueError("network_id must be canonical printable text without surrounding whitespace")
-        if self.network_id.strip().lower() in {"main", "mainnet", "bitcoin", "production"}:
+        if (not isinstance(self.network_name, str) or not self.network_name.strip()
+                or self.network_name != self.network_name.strip()
+                or not self.network_name.isprintable()):
+            raise ValueError("network_name must be non-empty canonical printable text")
+        if self.network_name.lower() in {"main", "mainnet", "bitcoin", "production"}:
             raise ValueError("testnet configuration cannot use a production network name")
+        if not isinstance(self.network_id, NetworkIdentity):
+            raise TypeError("network_id must be an explicit NetworkIdentity value")
         if not isinstance(self.message_magic, bytes) or len(self.message_magic) != 4:
             raise ValueError("message_magic must be exactly four bytes")
         if self.message_magic == bytes(4):
@@ -111,7 +114,7 @@ class TestnetConfig:
         if not isinstance(raw, dict):
             raise ValueError("testnet config root must be a JSON object")
         required = {
-            "network_id", "message_magic", "protocol_version",
+            "network_name", "network_id", "message_magic", "protocol_version",
             "genesis_header", "genesis_hash", "pow_limit",
             "p2p_port", "max_peers",
         }
@@ -158,7 +161,8 @@ class TestnetConfig:
         except (TypeError, ValueError, KeyError) as exc:
             raise ValueError(f"invalid hex or numeric testnet config field: {exc}") from exc
         return cls(
-            network_id=raw["network_id"],
+            network_name=raw["network_name"],
+            network_id=NetworkIdentity.from_hex(raw["network_id"]),
             message_magic=magic,
             protocol_version=raw["protocol_version"],
             genesis_header=genesis_header,
@@ -189,7 +193,7 @@ class TestnetConfig:
             handshake_timeout=handshake_timeout,
             idle_timeout=idle_timeout,
             min_protocol_version=self.protocol_version,
-            network_id=hashlib.sha256(self.network_id.encode("utf-8")).digest(),
+            network_id=self.network_id.value,
             genesis_hash=self.genesis_hash,
             loopback_only=True,
         )
