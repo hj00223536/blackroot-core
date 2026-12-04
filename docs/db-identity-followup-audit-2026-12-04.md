@@ -57,3 +57,6 @@ The first CI run after tightening `open_coordinated` exposed four staging tests 
 - Independent security review remains mandatory.
 
 No network identity, genesis, magic, protocol, ports, consensus, or monetary policy was changed. No merge or Mainnet launch is authorized by this follow-up.
+
+
+A subsequent CI run found one import-manifest inventory mismatch because the newly managed identity table was being counted as a copied source table. The validator now excludes both the import receipt and the separately managed identity table from the source-table inventory comparison. This fix is at commit `fee8ce9fe8423de7efe9cfef743b016d8461efb7`; a fresh full CI run against the updated branch head is still required.
