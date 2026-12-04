@@ -814,7 +814,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             snapshot_legacy_node_databases(
                 self.header, self.utxo, self.journal, out
             )
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertTrue((out / ".blackroot-node.lock").is_file())
 
     def test_snapshot_set_rejects_active_utxo_block_missing_from_header_store(self):
         out = self.root / "snapshots"
