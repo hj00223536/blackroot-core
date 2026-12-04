@@ -860,9 +860,28 @@ class UTXOStore:
         elif height != active[0] + 1 or block.header.prev_hash != active[1]:
             raise ValueError("validated block must directly extend persistent active tip")
         parent_mtp = None if height == 0 else header_chain.median_time_past(block.header.prev_hash)
-        return self.connect_block(block, height, median_time_past=parent_mtp)
+        return self._connect_block_unchecked(block, height, median_time_past=parent_mtp)
 
     def connect_block(
+        self, block: Block, height: int, *, median_time_past: int | None = None
+    ) -> int:
+        """Offline/storage-test entry point; coordinated stores must use validation.
+
+        A store borrowing the node coordinator connection cannot mutate through
+        this low-level API. Production state transitions must use
+        connect_validated_block(), which binds the exact body to HeaderChain.
+        Standalone mode is an explicit offline/test opt-in, not a node runtime.
+        """
+        if self._external_connection is not None:
+            raise RuntimeError(
+                "direct connect_block is disabled for coordinator-owned stores; "
+                "use connect_validated_block with the validated HeaderChain"
+            )
+        return self._connect_block_unchecked(
+            block, height, median_time_past=median_time_past
+        )
+
+    def _connect_block_unchecked(
         self, block: Block, height: int, *, median_time_past: int | None = None
     ) -> int:
         """Atomically validate and persist a block and its resulting UTXO set.
@@ -1033,13 +1052,37 @@ class UTXOStore:
             else header_chain.median_time_past(header.prev_hash)
             for header in connect_headers
         )
-        return self.reorganize(
+        return self._reorganize_unchecked(
             tuple(header.hash for header in disconnect_headers),
             tuple(connect_blocks),
             median_time_past_values=median_times,
         )
 
     def reorganize(
+        self,
+        disconnect_hashes: tuple[bytes, ...],
+        connect_blocks: tuple[Block, ...],
+        *,
+        median_time_past_values: tuple[int | None, ...] | None = None,
+    ) -> tuple[int, bytes] | None:
+        """Offline/storage-test reorganization entry point.
+
+        Coordinator-owned stores must use reorganize_to_best(), which selects
+        the branch from HeaderChain and supplies authenticated parent MTPs.
+        The standalone mode remains an explicit offline/test-only escape hatch.
+        """
+        if self._external_connection is not None:
+            raise RuntimeError(
+                "direct reorganize is disabled for coordinator-owned stores; "
+                "use reorganize_to_best with the validated HeaderChain"
+            )
+        return self._reorganize_unchecked(
+            disconnect_hashes,
+            connect_blocks,
+            median_time_past_values=median_time_past_values,
+        )
+
+    def _reorganize_unchecked(
         self,
         disconnect_hashes: tuple[bytes, ...],
         connect_blocks: tuple[Block, ...],
