@@ -28,6 +28,13 @@ def _managed_sqlite(path):
         connection.close()
 
 class UTXOStoreTests(unittest.TestCase):
+    def test_standalone_constructor_is_disabled_before_database_creation(self):
+        fresh_path = Path(self.tempdir.name) / "disabled-standalone.sqlite"
+        self.assertFalse(fresh_path.exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone UTXOStore initialization is disabled"):
+            UTXOStore(fresh_path)
+        self.assertFalse(fresh_path.exists())
+
     def test_partial_coinbase_claim_records_actual_issuance_not_budget(self):
         from src.blackroot_blocks import Block, COINBASE_INDEX
         from src.blackroot_chain import BlockHeader
