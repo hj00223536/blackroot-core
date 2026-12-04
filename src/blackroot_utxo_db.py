@@ -374,7 +374,7 @@ class UTXOStore:
         bootstrap path. That verifier is not implemented in this prototype,
         so this low-level issuance helper is deliberately unavailable there.
         """
-        self._require_standalone_transaction("add_genesis_output")
+        self._require_standalone_transaction("bootstrap issuance")
         if not isinstance(outpoint, OutPoint) or not isinstance(output, TxOutput):
             raise TypeError("expected OutPoint and TxOutput")
         with self._write_scope() as db:
