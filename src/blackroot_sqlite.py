@@ -11,6 +11,10 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import quote
+
+from .blackroot_database_identity import DatabaseIdentityBinding
+from .blackroot_data_dir_lock import DataDirectoryLock
 
 
 class SQLiteTransactionCursor:
@@ -92,7 +96,7 @@ class SQLiteTransactionConnection:
 class SQLiteTransactionCoordinator:
     """Own one SQLite connection and serialize caller-owned write transactions."""
 
-    def __init__(self, path: str | Path, *, timeout: float = 10.0):
+    def __init__(self, path: str | Path, *, timeout: float = 10.0, identity_binding: DatabaseIdentityBinding | None = None, data_directory_lock: DataDirectoryLock | None = None):
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.path = str(Path(path).expanduser())
@@ -100,10 +104,59 @@ class SQLiteTransactionCoordinator:
         self._connection: sqlite3.Connection | None = None
         self._transaction_active = False
         self._facade: SQLiteTransactionConnection | None = None
+        self.identity_binding = identity_binding
+        self.data_directory_lock = data_directory_lock
+        if identity_binding is not None and not isinstance(identity_binding, DatabaseIdentityBinding):
+            raise TypeError("identity_binding must be a DatabaseIdentityBinding")
+        if identity_binding is not None and (data_directory_lock is None or not data_directory_lock.is_held):
+            raise RuntimeError("database identity enforcement requires the held data-directory lock")
+
+    def _preflight_identity_readonly(self) -> None:
+        """Validate an existing database without creating or changing it."""
+        if self.identity_binding is None:
+            return
+        if self.data_directory_lock is None or not self.data_directory_lock.is_held:
+            raise RuntimeError("database identity check requires the held data-directory lock")
+        path = Path(self.path)
+        if not path.exists():
+            return
+        if not path.is_file():
+            raise RuntimeError("database path must be a regular file")
+        if path.stat().st_size == 0:
+            return
+        uri = "file:" + quote(str(path.resolve()), safe="/") + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=self.timeout)
+        try:
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "blackroot_database_identity" not in tables:
+                if tables:
+                    raise RuntimeError("existing database has no BLACKROOT identity; refusing to modify it")
+                return
+            rows = connection.execute("SELECT key, value FROM blackroot_database_identity").fetchall()
+            actual = DatabaseIdentityBinding.from_metadata(dict(rows))
+            self.identity_binding.require_match(actual)
+        finally:
+            connection.close()
+
+    def _persist_identity(self, connection: sqlite3.Connection) -> None:
+        if self.identity_binding is None:
+            return
+        if self.data_directory_lock is None or not self.data_directory_lock.is_held:
+            raise RuntimeError("database identity write requires the held data-directory lock")
+        connection.execute("CREATE TABLE IF NOT EXISTS blackroot_database_identity (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+        rows = connection.execute("SELECT key, value FROM blackroot_database_identity").fetchall()
+        if rows:
+            self.identity_binding.require_match(DatabaseIdentityBinding.from_metadata(dict(rows)))
+            return
+        existing = connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name != 'blackroot_database_identity'").fetchall()
+        if existing:
+            raise RuntimeError("refusing to bind identity to a pre-existing unbound database")
+        connection.executemany("INSERT INTO blackroot_database_identity(key, value) VALUES(?, ?)", self.identity_binding.to_metadata().items())
 
     def __enter__(self) -> "SQLiteTransactionCoordinator":
         if self._connection is not None:
             raise RuntimeError("SQLite coordinator is already open")
+        self._preflight_identity_readonly()
         connection = sqlite3.connect(self.path, timeout=self.timeout)
         try:
             connection.execute("PRAGMA foreign_keys = ON")
@@ -167,6 +220,7 @@ class SQLiteTransactionCoordinator:
         self._transaction_active = True
         try:
             connection.execute("BEGIN IMMEDIATE")
+            self._persist_identity(connection)
             yield facade
             connection.commit()
         except BaseException:
