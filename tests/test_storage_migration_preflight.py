@@ -608,7 +608,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "schema-v2-staging.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
 
         with _managed_sqlite(database) as db:
