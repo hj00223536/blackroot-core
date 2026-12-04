@@ -191,6 +191,29 @@ class PersistentNodeStateTests(unittest.TestCase):
                 require_authenticated_bootstrap=1,
             )
 
+    def test_direct_coordinated_constructor_requires_lock_before_database_creation(self):
+        database = self.root / "unlocked-coordinated.sqlite"
+        with self.assertRaisesRegex(RuntimeError, "requires a held data-directory lock"):
+            PersistentNodeState(
+                database,
+                database,
+                POW_LIMIT,
+                self.genesis_block.header,
+                database_path=database,
+                _database_identity_binding=self.database_identity_binding(),
+            )
+        self.assertFalse(database.exists())
+
+    def test_open_coordinated_requires_locked_lifecycle_arguments(self):
+        database = self.root / "coordinated-without-lock.sqlite"
+        with self.assertRaises(TypeError):
+            PersistentNodeState.open_coordinated(
+                database,
+                POW_LIMIT,
+                self.genesis_block.header,
+            )
+        self.assertFalse(database.exists())
+
     def test_coordinated_mode_uses_one_database_for_all_node_stores(self):
         state = self.coordinated_state()
         try:
