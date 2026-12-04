@@ -43,6 +43,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             root / "headers.sqlite", root / "utxos.sqlite",
             POW_LIMIT, genesis.header,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         manager = PeerManager(
             magic=MAGIC,
@@ -375,6 +376,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 POW_LIMIT,
                 genesis,
                 adjusted_time_provider=lambda: 1_800_000_100,
+                _allow_legacy_standalone=True,
             )
             self.addCleanup(reopened.close)
             self.assertEqual(reopened.utxos.tip(), (2, fork_two.header.hash))
