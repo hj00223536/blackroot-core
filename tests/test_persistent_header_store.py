@@ -43,7 +43,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             self.genesis,
             connection=connection,
             adjusted_time_provider=lambda: 1_000_000,
-        , _allow_standalone=True)
+        _allow_standalone=True)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -95,7 +95,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_calls.append(1_000_000) or 1_000_000,
-        , _allow_standalone=True)
+        _allow_standalone=True)
         main = mine(self.genesis.hash, 2)
         side = mine(self.genesis.hash, 3)
         store.add_to_branch(main)
@@ -107,7 +107,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_calls.append(1_000_000) or 1_000_000,
-        , _allow_standalone=True)
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.height, 1)
         self.assertEqual(len(clock_calls), 3)
 
@@ -118,7 +118,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_state["now"],
-        , _allow_standalone=True)
+        _allow_standalone=True)
 
         # The existing prototype's default 7,200-second allowance is inclusive.
         boundary = mine(self.genesis.hash, 8_200)
@@ -138,7 +138,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_state["now"],
-        , _allow_standalone=True)
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.height, 1)
         self.assertIsNotNone(reopened.chain.node(boundary.hash))
         self.assertIsNone(reopened.chain.node(beyond.hash))
@@ -154,7 +154,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         store = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        , _allow_standalone=True)
+        _allow_standalone=True)
         child = mine(self.genesis.hash, 2)
         store.add_to_branch(child)
         before_chain = store.chain
@@ -300,7 +300,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         store = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        , _allow_standalone=True)
+        _allow_standalone=True)
         accepted = mine(self.genesis.hash, 2)
         store.add_to_branch(accepted)
         before_nodes = tuple(store.chain.nodes)
@@ -321,7 +321,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         reopened = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        , _allow_standalone=True)
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.best_hash, before_tip)
         self.assertIsNone(reopened.chain.node(rejected.hash))
 
