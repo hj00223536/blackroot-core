@@ -154,5 +154,39 @@ class ValidatedConnectionTests(unittest.TestCase):
                 UTXOStore(shared_path, connection=coordinator.connection, _allow_standalone=True)
 
 
+    def test_persistent_connection_always_supplies_complete_utxo_provenance(self):
+        from unittest.mock import patch
+        from src import blackroot_utxo_db
+
+        original_validate = blackroot_utxo_db.validate_block_transactions
+        observed_provenance = []
+
+        def recording_validate(block, parent_utxos, height, parent_provenance=None, median_time_past=None):
+            observed_provenance.append((dict(parent_utxos), parent_provenance))
+            return original_validate(
+                block, parent_utxos, height, parent_provenance, median_time_past
+            )
+
+        with patch(
+            "src.blackroot_utxo_db.validate_block_transactions",
+            side_effect=recording_validate,
+        ):
+            self.store.connect_validated_block(self.genesis, 0, self.headers)
+            child = mined_block([coinbase(1)], self.genesis.header.hash, 2)
+            self.headers.add(child.header)
+            self.store.connect_validated_block(child, 1, self.headers)
+
+        self.assertEqual(len(observed_provenance), 2)
+        for parent_utxos, provenance in observed_provenance:
+            self.assertIsNotNone(provenance)
+            self.assertEqual(set(provenance), set(parent_utxos))
+        self.assertTrue(observed_provenance[1][0])
+        self.assertTrue(all(
+            hasattr(item, "created_height")
+            and hasattr(item, "is_coinbase")
+            and hasattr(item, "created_median_time_past")
+            for item in observed_provenance[1][1].values()
+        ))
+
 if __name__ == "__main__":
     unittest.main()
