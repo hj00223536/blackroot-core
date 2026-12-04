@@ -112,7 +112,8 @@ class RecoveryJournalProcessCrashTests(unittest.TestCase):
             )
 
             reopened = PersistentNodeState(root / "headers.sqlite", root / "utxos.sqlite",
-                POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
+                POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000,
+                _allow_legacy_standalone=True)
             self.assertFalse(reopened.recovery_journal.pending())
             return reopened.utxos.tip(), reopened.headers.chain.best_hash
 
