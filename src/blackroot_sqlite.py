@@ -137,15 +137,19 @@ class SQLiteTransactionCoordinator:
         if self.data_directory_lock is None or not self.data_directory_lock.is_held:
             raise RuntimeError("database identity check requires the held data-directory lock")
         path = Path(self.path)
-        if not path.exists():
-            return
-        if not path.is_file():
-            raise RuntimeError("database path must be a regular file")
-        if path.stat().st_size == 0:
-            return
         wal_path = Path(str(path) + "-wal")
         shm_path = Path(str(path) + "-shm")
         rollback_journal = Path(str(path) + "-journal")
+        sidecars_exist = wal_path.exists() or shm_path.exists() or rollback_journal.exists()
+        if not path.exists():
+            if sidecars_exist:
+                raise RuntimeError(
+                    "database sidecars exist without the main database; refusing unsafe initialization"
+                )
+            return
+        if not path.is_file():
+            raise RuntimeError("database path must be a regular file")
+        database_size = path.stat().st_size
         if rollback_journal.exists():
             raise RuntimeError(
                 "database has a rollback journal; refusing preflight that could trigger recovery"
@@ -154,6 +158,12 @@ class SQLiteTransactionCoordinator:
             raise RuntimeError(
                 "database has a WAL without its shared-memory sidecar; refusing unsafe read-only preflight"
             )
+        if database_size == 0:
+            if sidecars_exist:
+                raise RuntimeError(
+                    "empty database has SQLite sidecars; refusing unsafe initialization"
+                )
+            return
         # immutable=1 prevents SQLite from creating a missing -shm file for
         # a clean, checkpointed database. If a WAL is present, use ordinary
         # read-only mode only when its existing -shm companion is available.
