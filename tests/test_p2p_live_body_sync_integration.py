@@ -198,6 +198,7 @@ class ThreeNodeLiveBlockBodySyncTests(unittest.IsolatedAsyncioTestCase):
                         POW_LIMIT,
                         genesis.header,
                         adjusted_time_provider=lambda: now,
+                        _allow_legacy_standalone=True,
                     )
                     reopened = destination_states[index - 1]
                     self.assertEqual(
