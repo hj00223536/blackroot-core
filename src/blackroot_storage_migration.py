@@ -714,7 +714,7 @@ def validate_coordinated_staging_database(
                 row[0] for row in manifest_db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' "
                     "AND name NOT LIKE 'sqlite_%' "
-                    "AND name != 'blackroot_import_manifest'"
+                    "AND name NOT IN ('blackroot_import_manifest', 'blackroot_database_identity')"
                 )
             }
             if set(counts) != actual_tables:
