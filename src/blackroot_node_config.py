@@ -173,6 +173,19 @@ class TestnetConfig:
             max_payload=raw.get("max_payload", DEFAULT_MAX_PAYLOAD),
         )
 
+    def database_identity_binding(self):
+        """Return the exact identity tuple persisted with this node's database."""
+        from .blackroot_database_identity import DatabaseIdentityBinding
+        from .blackroot_utxo_db import UTXOStore
+        return DatabaseIdentityBinding(
+            schema_version=UTXOStore.SCHEMA_VERSION,
+            network_id=self.network_id.value,
+            message_magic=self.message_magic,
+            protocol_version=self.protocol_version,
+            genesis_hash=self.genesis_hash,
+            pow_limit=self.pow_limit,
+        )
+
     def create_peer_manager(
         self,
         local_version: VersionMessage,
