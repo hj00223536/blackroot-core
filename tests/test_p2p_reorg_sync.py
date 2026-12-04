@@ -46,7 +46,7 @@ class MultiPeerReorganizationSyncTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.store = UTXOStore(Path(self.temp.name) / "chain.sqlite")
+        self.store = UTXOStore(Path(self.temp.name) / "chain.sqlite", _allow_standalone=True)
         self.genesis = mined_block(0, ZERO_HASH, 1)
         self.chain = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
         self.old = mined_block(1, self.genesis.header.hash, 2)
