@@ -89,7 +89,7 @@ class PersistentNodeStateTests(unittest.TestCase):
 
     def test_strict_bootstrap_policy_is_enforced_before_split_state_open(self):
         utxo_path = self.root / "strict-utxos.sqlite"
-        UTXOStore(utxo_path).add_genesis_output(
+        UTXOStore(utxo_path, _allow_standalone=True).add_genesis_output(
             OutPoint(bytes.fromhex("55" * 32), 0),
             TxOutput(1, b"unverified-bootstrap"),
         )
@@ -109,7 +109,7 @@ class PersistentNodeStateTests(unittest.TestCase):
         database = self.root / "strict-coordinated.sqlite"
         seed_state = self.coordinated_state(database)
         seed_state.close()
-        UTXOStore(database).add_genesis_output(
+        UTXOStore(database, _allow_standalone=True).add_genesis_output(
             OutPoint(bytes.fromhex("66" * 32), 0),
             TxOutput(1, b"unverified-bootstrap"),
         )
@@ -140,7 +140,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             identity_binding=self.database_identity_binding(),
         )
         seed_state.close()
-        UTXOStore(database).add_genesis_output(
+        UTXOStore(database, _allow_standalone=True).add_genesis_output(
             OutPoint(bytes.fromhex("77" * 32), 0),
             TxOutput(1, b"unverified-bootstrap"),
         )
@@ -586,7 +586,7 @@ class PersistentNodeStateTests(unittest.TestCase):
     def test_connect_best_block_archives_body_automatically(self):
         state = self.state()
         self.assertEqual(state.connect_best_block(self.genesis_block, 0), 0)
-        reopened = UTXOStore(self.root / "utxos.sqlite")
+        reopened = UTXOStore(self.root / "utxos.sqlite", _allow_standalone=True)
         self.assertEqual(
             reopened.load_block_body(self.genesis_block.header.hash),
             self.genesis_block,
@@ -788,7 +788,7 @@ class PersistentNodeStateTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "merkle root is corrupt"):
             self.state()
         self.assertEqual(
-            UTXOStore(self.root / "utxos.sqlite").tip(),
+            UTXOStore(self.root / "utxos.sqlite", _allow_standalone=True).tip(),
             (0, self.genesis_block.header.hash),
         )
 
@@ -863,7 +863,7 @@ class PersistentNodeStateTests(unittest.TestCase):
 
     def test_startup_fails_closed_when_utxo_tip_is_not_in_header_dag(self):
         other = make_block(ZERO_HASH, 0, 2)
-        UTXOStore(self.root / "utxos.sqlite").connect_block(other, 0)
+        UTXOStore(self.root / "utxos.sqlite", _allow_standalone=True).connect_block(other, 0)
         with self.assertRaisesRegex(RuntimeError, "absent or inconsistent"):
             self.state()
 
