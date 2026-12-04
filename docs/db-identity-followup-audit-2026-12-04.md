@@ -121,3 +121,20 @@ output. The importer writes the identity record in its initial transaction;
 the snapshot writer remains a byte-preserving/offline snapshot operation and
 does not itself convert an arbitrary source database into a production-ready
 identity-bound database.
+
+## Production node startup call-path verification (2026-12-04)
+
+The production CLI entrypoint `src/blackroot_node.py` was inspected at
+commit `42f3c09d8a1cc84e7fd00dec0a2190d7e8d5eca4`. Its `run_node`
+function constructs node state through `PersistentNodeState.open_locked`
+with the configured data directory, the single coordinated database path,
+and an explicit identity binding. No call to the legacy multi-file
+`PersistentNodeState(...)` constructor was found in this production startup
+module.
+
+This is evidence about the current CLI call path only. It does not make the
+legacy constructor safe, does not prevent future production callers from
+using it, and does not classify every offline tool or external embedding.
+Before production launch, add an explicit API-level gate for the legacy
+multi-file path (or remove it after compatibility migration), and retain
+regression tests proving production startup cannot bypass `open_locked`.
