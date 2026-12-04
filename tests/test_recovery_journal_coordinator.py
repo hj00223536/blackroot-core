@@ -29,6 +29,12 @@ class RecoveryJournalCoordinatorTests(unittest.TestCase):
         self.old_tip = (4, bytes.fromhex("41" * 32))
         self.new_tip = (5, bytes.fromhex("42" * 32))
 
+    def test_standalone_constructor_is_disabled_before_database_creation(self):
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone NodeRecoveryJournal initialization is disabled"):
+            NodeRecoveryJournal(self.path)
+        self.assertFalse(self.path.exists())
+
     def test_prepare_and_reconcile_share_outer_transaction(self):
         with SQLiteTransactionCoordinator(self.path) as coordinator:
             with coordinator.transaction() as connection:
