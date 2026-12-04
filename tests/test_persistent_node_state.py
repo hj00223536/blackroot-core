@@ -81,6 +81,8 @@ class PersistentNodeStateTests(unittest.TestCase):
         path = self.root / "coordinated.sqlite" if database is None else database
         return PersistentNodeState.open_coordinated(
             path, POW_LIMIT, self.genesis_block.header,
+            data_dir=self.root,
+            identity_binding=self.database_identity_binding(),
             adjusted_time_provider=lambda: 1_000_000,
         )
 
@@ -114,7 +116,11 @@ class PersistentNodeStateTests(unittest.TestCase):
                 database,
                 POW_LIMIT,
                 self.genesis_block.header,
-                adjusted_time_provider=lambda: 1_000_000,
+                data_dir=self.root,
+                identity_binding=self.database_identity_binding(),
+                data_dir=self.root,
+            identity_binding=self.database_identity_binding(),
+            adjusted_time_provider=lambda: 1_000_000,
                 require_authenticated_bootstrap=True,
             )
 
@@ -164,6 +170,8 @@ class PersistentNodeStateTests(unittest.TestCase):
             self.root / "strict-empty.sqlite",
             POW_LIMIT,
             self.genesis_block.header,
+            data_dir=self.root,
+            identity_binding=self.database_identity_binding(),
             adjusted_time_provider=lambda: 1_000_000,
             require_authenticated_bootstrap=True,
         )
