@@ -138,3 +138,25 @@ using it, and does not classify every offline tool or external embedding.
 Before production launch, add an explicit API-level gate for the legacy
 multi-file path (or remove it after compatibility migration), and retain
 regression tests proving production startup cannot bypass `open_locked`.
+
+
+## Constructor gate and latest CI verification — 2026-12-04
+
+The legacy multi-file `PersistentNodeState(...)` constructor is now disabled by default. Callers that intentionally exercise legacy/offline compatibility must pass the private `_allow_legacy_standalone=True` opt-in. A regression test verifies that the default constructor rejects before creating either legacy database file. The normal production CLI continues to use `open_locked`; the opt-in is not a substitute for the locked identity-bound production lifecycle.
+
+The first full CI attempt after this gate found remaining compatibility fixtures that reopened state without the explicit opt-in. Those fixtures were corrected. On PR head `ec531b5ebc3b2b54b4f66fd15e367de893d696a7`, the latest CI is green:
+
+- Python 3.12 reference suite: 863 tests; SQLite resource-warning check exit code 0.
+- Python 3.13 reference suite: 863 tests; SQLite resource-warning check exit code 0.
+- P2P v2 focused tests: passed on Python 3.12 and 3.13.
+- Independent Node.js 22 genesis vectors: passed.
+- Static wallet security guard: passed.
+
+## Remaining blockers (unchanged)
+
+- The standalone `UTXOStore(path)`, `PersistentHeaderStore(path, ...)`, and `NodeRecoveryJournal(path)` constructors still open writable SQLite connections without the node's shared coordinator/identity/lock lifecycle. They are prototype/test/offline surfaces, not approved production entrypoints; their exclusion must be enforced or their APIs gated before production.
+- The private legacy opt-in remains callable by Python code and is a compatibility control, not a security boundary against malicious in-process code.
+- Concurrent destination initialization and byte-for-byte preservation of DB/WAL/SHM/rollback-journal state on identity mismatch still need focused proof.
+- Independent security review remains mandatory.
+
+This green CI result validates the tested branch state only. It does not authorize merge, production deployment, or Mainnet. Network identity, genesis, magic, protocol, ports, consensus, and monetary policy remain unchanged.
