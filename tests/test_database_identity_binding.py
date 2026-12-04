@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from src.blackroot_database_identity import DatabaseIdentityBinding
 
@@ -29,9 +30,7 @@ class DatabaseIdentityBindingTests(unittest.TestCase):
         }
         for field, value in changes.items():
             with self.subTest(field=field):
-                actual = DatabaseIdentityBinding(
-                    **{**self.binding.__dict__, field: value}
-                )
+                actual = replace(self.binding, **{field: value})
                 with self.assertRaisesRegex(RuntimeError, field):
                     self.binding.require_match(actual)
 
