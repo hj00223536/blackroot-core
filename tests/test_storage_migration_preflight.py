@@ -341,6 +341,19 @@ class SQLiteSnapshotTests(unittest.TestCase):
                              "wal-committed")
         writer.close()
 
+    def test_snapshot_rejects_group_or_world_accessible_destination_directory(self):
+        source = self.root / "source-insecure-parent.sqlite"
+        with _managed_sqlite(source) as db:
+            db.execute("CREATE TABLE records(value INTEGER)")
+        insecure_parent = self.root / "insecure-snapshot-parent"
+        insecure_parent.mkdir(mode=0o755)
+        insecure_parent.chmod(0o755)
+        destination = insecure_parent / "snapshot.sqlite"
+        with self.assertRaisesRegex(RuntimeError, "permissions must exclude group and other"):
+            create_consistent_sqlite_snapshot(source, destination)
+        self.assertFalse(destination.exists())
+        self.assertFalse((insecure_parent / ".blackroot-node.lock").exists())
+
     def test_snapshot_refuses_overwrite_and_preserves_existing_file(self):
         source = self.root / "source.sqlite"
         destination = self.root / "existing.sqlite"
@@ -354,7 +367,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
     def test_all_store_snapshots_are_revalidated_and_sources_unchanged(self):
         before = {p: p.read_bytes() for p in (self.header, self.utxo, self.journal)}
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         report = snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, out
         )
@@ -370,7 +384,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_preserves_rows_and_never_modifies_snapshots(self):
         snapshot_dir = self.root / "snapshots-for-import"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -414,7 +429,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_process_interruption_before_manifest_is_rejected_by_strict_validation(self):
         snapshot_dir = self.root / "snapshots-for-crash"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -512,7 +528,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         state.close()
 
         snapshots_dir = self.root / "real-store-snapshots"
-        snapshots_dir.mkdir()
+        snapshots_dir.mkdir(mode=0o700)
+        snapshots_dir.chmod(0o700)
         snapshot_clock_calls = []
         snapshot_report = snapshot_legacy_node_databases(
             header_path, utxo_path, journal_path, snapshots_dir,
@@ -677,7 +694,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_rejects_source_snapshot_changed_during_copy(self):
         snapshot_dir = self.root / "snapshots-source-change"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -712,7 +730,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_cleans_up_when_later_source_open_fails(self):
         snapshot_dir = self.root / "snapshots-open-failure"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -755,7 +774,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_refuses_existing_destination_without_overwrite(self):
         snapshot_dir = self.root / "snapshots-existing"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -771,7 +791,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_snapshot_set_rejects_incorrect_genesis_chainwork(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.header) as db:
             db.execute("UPDATE headers SET chainwork='1' WHERE height=0")
         with self.assertRaisesRegex(RuntimeError, "genesis metadata mismatch during replay"):
@@ -782,7 +803,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_snapshot_set_rejects_malformed_genesis_metadata(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.header) as db:
             db.execute(
                 "UPDATE header_metadata SET value='00' WHERE key='genesis_hash'"
@@ -795,7 +817,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_snapshot_set_rejects_active_utxo_block_missing_from_header_store(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.utxo) as db:
             db.execute(
                 "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees) "
@@ -810,7 +833,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_all_store_snapshot_refuses_existing_destination_before_any_copy(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         existing = out / "blackroot-utxo-snapshot.sqlite"
         existing.write_bytes(b"preserve")
         with self.assertRaises(FileExistsError):
