@@ -10,6 +10,7 @@ from src.blackroot_consensus import block_subsidy, check_proof_of_work, decode_c
 from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_utxo_db import UTXOStore
+from src.blackroot_database_identity import DatabaseIdentityBinding
 
 
 BITS = 0x207FFFFF
@@ -52,6 +53,15 @@ def managed_sqlite(connection):
         connection.close()
 
 class PersistentNodeStateTests(unittest.TestCase):
+    def database_identity_binding(self):
+        return DatabaseIdentityBinding(
+            schema_version=UTXOStore.SCHEMA_VERSION,
+            network_id=bytes.fromhex("42" * 32),
+            message_magic=bytes.fromhex("a1b2c3d4"),
+            protocol_version=2,
+            genesis_hash=self.genesis_block.header.hash,
+            pow_limit=POW_LIMIT,
+        )
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -113,6 +123,15 @@ class PersistentNodeStateTests(unittest.TestCase):
         data_dir.mkdir(mode=0o700)
         data_dir.chmod(0o700)
         database = data_dir / "node.sqlite"
+        seed_state = PersistentNodeState.open_locked(
+            data_dir,
+            database,
+            POW_LIMIT,
+            self.genesis_block.header,
+            adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=self.database_identity_binding(),
+        )
+        seed_state.close()
         UTXOStore(database).add_genesis_output(
             OutPoint(bytes.fromhex("77" * 32), 0),
             TxOutput(1, b"unverified-bootstrap"),
@@ -126,6 +145,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 POW_LIMIT,
                 self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
                 require_authenticated_bootstrap=True,
             )
         # A failed strict open must not strand the exclusive directory lock.
@@ -135,6 +155,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis_block.header,
             adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
         )
         reopened.close()
 
@@ -829,6 +850,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis_block.header,
             adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
         )
         self.assertTrue(state.coordinated)
         self.assertTrue(state._data_directory_lock.is_held)
@@ -839,6 +861,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 POW_LIMIT,
                 self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         state.close()
         state.close()  # idempotent release
@@ -850,6 +873,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis_block.header,
             adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
         )
         try:
             self.assertTrue(reopened._data_directory_lock.is_held)
@@ -871,6 +895,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             PersistentNodeState.open_locked(
                 data_dir, database, POW_LIMIT, self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertEqual(target.read_bytes(), b"must remain untouched")
 
@@ -889,6 +914,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             PersistentNodeState.open_locked(
                 data_dir, database, POW_LIMIT, self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertEqual(target.read_bytes(), b"must remain untouched")
 
@@ -904,6 +930,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             PersistentNodeState.open_locked(
                 alias, alias / "node.sqlite", POW_LIMIT, self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertEqual(list(real_dir.iterdir()), [])
 
@@ -921,6 +948,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             PersistentNodeState.open_locked(
                 data_dir, database, POW_LIMIT, self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertEqual(target.read_bytes(), b"must remain untouched")
 
@@ -939,6 +967,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             PersistentNodeState.open_locked(
                 data_dir, database, POW_LIMIT, self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertEqual(target.read_bytes(), b"must remain untouched")
 
@@ -952,6 +981,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 POW_LIMIT,
                 self.genesis_block.header,
                 adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=self.database_identity_binding(),
             )
         self.assertFalse(data_dir.exists())
         self.assertFalse(outside.exists())
