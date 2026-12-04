@@ -62,6 +62,7 @@ async def run_node(config: TestnetConfig, data_dir: Path, bind_host: str, connec
             config.genesis_header,
             adjusted_time_provider=adjusted_time,
             require_authenticated_bootstrap=True,
+            identity_binding=config.database_identity_binding(),
         )
         version = VersionMessage(
             protocol_version=config.protocol_version,
