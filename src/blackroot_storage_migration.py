@@ -792,9 +792,13 @@ def create_consistent_sqlite_snapshot(
 
     source_db = None
     snapshot_db = None
+    destination_lock = None
     created = False
     try:
-        # O_EXCL closes the check-then-create race and reserves only a new path.
+        # Pin and lock the private destination directory before reserving the
+        # path. This prevents a concurrent BLACKROOT writer from racing the
+        # SQLite open or replacing the reserved name between O_EXCL and use.
+        destination_lock = DataDirectoryLock(parent).acquire()
         descriptor = os.open(
             destination,
             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
@@ -802,6 +806,11 @@ def create_consistent_sqlite_snapshot(
         )
         os.close(descriptor)
         created = True
+        destination_stat = destination.lstat()
+        if not stat.S_ISREG(destination_stat.st_mode):
+            raise RuntimeError("snapshot destination must be a regular non-symlink file")
+        if destination_stat.st_uid != os.getuid() or destination_stat.st_nlink != 1:
+            raise RuntimeError("snapshot destination must be owned by the current user and have no hard links")
 
         source_uri = f"file:{quote(str(source), safe='/')}?mode=ro"
         source_db = sqlite3.connect(source_uri, uri=True, timeout=10.0)
@@ -857,6 +866,8 @@ def create_consistent_sqlite_snapshot(
             snapshot_db.close()
         if source_db is not None:
             source_db.close()
+        if destination_lock is not None:
+            destination_lock.release()
 
 
 def snapshot_legacy_node_databases(
