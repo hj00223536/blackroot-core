@@ -50,6 +50,7 @@ class P2PLifecycleProcessCrashTests(unittest.TestCase):
             state = PersistentNodeState(
                 headers_path, utxos_path, POW_LIMIT, genesis.header,
                 adjusted_time_provider=lambda: 1_800_000_100,
+                _allow_legacy_standalone=True,
             )
             state.connect_best_block(genesis, 0)
             old = mined(1, genesis.header.hash, 2)
@@ -79,6 +80,7 @@ state = PersistentNodeState(
     root + "/headers.sqlite", root + "/utxos.sqlite",
     POW_LIMIT, __import__("tests.test_node_runtime", fromlist=["genesis_block"]).genesis_block().header,
     adjusted_time_provider=lambda: 1_800_000_100,
+    _allow_legacy_standalone=True,
 )
 manager = PeerManager(
     magic=MAGIC,
