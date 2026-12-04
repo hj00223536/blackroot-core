@@ -104,7 +104,8 @@ async def run_node(config: TestnetConfig, data_dir: Path, bind_host: str, connec
 
         print(json.dumps({
             "event": "node_started",
-            "network_id": config.network_id,
+            "network_name": config.network_name,
+            "network_id": config.network_id.to_hex(),
             "genesis_hash": config.genesis_header.display_hash,
             "height": state.headers.chain.height,
             "best_hash": state.headers.chain.tip.display_hash,
