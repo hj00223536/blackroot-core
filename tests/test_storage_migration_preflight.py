@@ -84,7 +84,8 @@ def _crash_import_after_copy(header, utxo, journal, destination):
 
     with patch.object(migration_module, "_sha256_file", crash_on_first_post_copy_hash):
         import_snapshot_set_to_coordinated_database(
-            header, utxo, journal, destination, batch_size=2
+            header, utxo, journal, destination, batch_size=2,
+            identity_binding=_default_identity_binding(),
         )
 
 
@@ -758,7 +759,9 @@ class SQLiteSnapshotTests(unittest.TestCase):
         destination = self.root / "keep.sqlite"
         destination.write_bytes(b"keep")
         with self.assertRaises(FileExistsError):
-            import_snapshot_set_to_coordinated_database(*snapshots, destination)
+            import_snapshot_set_to_coordinated_database(
+                *snapshots, destination, identity_binding=_default_identity_binding()
+            )
         self.assertEqual(destination.read_bytes(), b"keep")
 
     def test_snapshot_set_rejects_incorrect_genesis_chainwork(self):
