@@ -105,6 +105,8 @@ class PersistentNodeStateTests(unittest.TestCase):
 
     def test_strict_bootstrap_policy_is_enforced_during_coordinated_open(self):
         database = self.root / "strict-coordinated.sqlite"
+        seed_state = self.coordinated_state(database)
+        seed_state.close()
         UTXOStore(database).add_genesis_output(
             OutPoint(bytes.fromhex("66" * 32), 0),
             TxOutput(1, b"unverified-bootstrap"),
@@ -118,9 +120,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 self.genesis_block.header,
                 data_dir=self.root,
                 identity_binding=self.database_identity_binding(),
-                data_dir=self.root,
-            identity_binding=self.database_identity_binding(),
-            adjusted_time_provider=lambda: 1_000_000,
+                adjusted_time_provider=lambda: 1_000_000,
                 require_authenticated_bootstrap=True,
             )
 
