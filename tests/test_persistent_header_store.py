@@ -53,6 +53,12 @@ class PersistentHeaderStoreTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_standalone_constructor_is_disabled_before_database_creation(self):
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone PersistentHeaderStore initialization is disabled"):
+            PersistentHeaderStore(self.path, POW_LIMIT, self.genesis)
+        self.assertFalse(self.path.exists())
+
     def test_reopens_and_replays_best_chain_and_side_branches(self):
         store = self.open_store()
         main_one = mine(self.genesis.hash, 2)
