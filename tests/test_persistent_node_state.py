@@ -75,6 +75,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis_block.header,
             adjusted_time_provider=lambda: 1_000_000,
+            _allow_legacy_standalone=True,
         )
 
     def coordinated_state(self, database=None):
@@ -101,6 +102,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 POW_LIMIT,
                 self.genesis_block.header,
                 require_authenticated_bootstrap=True,
+                _allow_legacy_standalone=True,
             )
 
     def test_strict_bootstrap_policy_is_enforced_during_coordinated_open(self):
@@ -180,6 +182,19 @@ class PersistentNodeStateTests(unittest.TestCase):
             self.assertIsNone(state.utxos.tip())
         finally:
             state.close()
+
+    def test_legacy_standalone_constructor_is_disabled_by_default(self):
+        headers = self.root / "legacy-headers.sqlite"
+        utxos = self.root / "legacy-utxos.sqlite"
+        with self.assertRaisesRegex(RuntimeError, "legacy standalone multi-file node state is disabled"):
+            PersistentNodeState(
+                headers,
+                utxos,
+                POW_LIMIT,
+                self.genesis_block.header,
+            )
+        self.assertFalse(headers.exists())
+        self.assertFalse(utxos.exists())
 
     def test_node_state_rejects_non_boolean_bootstrap_policy(self):
         with self.assertRaisesRegex(TypeError, "require_authenticated_bootstrap must be a bool"):
@@ -266,6 +281,7 @@ class PersistentNodeStateTests(unittest.TestCase):
             self.root / "clockless-utxos.sqlite",
             POW_LIMIT,
             self.genesis_block.header,
+            _allow_legacy_standalone=True,
         )
         candidate = make_block(self.genesis_block.header.hash, 1, 2)
         try:
@@ -509,6 +525,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 shared,
                 POW_LIMIT,
                 self.genesis_block.header,
+                _allow_legacy_standalone=True,
             )
         self.assertFalse(shared.exists())
 
@@ -521,6 +538,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 POW_LIMIT,
                 self.genesis_block.header,
                 recovery_journal_path=shared,
+                _allow_legacy_standalone=True,
             )
         self.assertFalse(shared.exists())
 
@@ -533,6 +551,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 alias,
                 POW_LIMIT,
                 self.genesis_block.header,
+                _allow_legacy_standalone=True,
             )
         self.assertFalse(headers.exists())
 
@@ -550,6 +569,7 @@ class PersistentNodeStateTests(unittest.TestCase):
                 alias,
                 POW_LIMIT,
                 self.genesis_block.header,
+                _allow_legacy_standalone=True,
             )
         self.assertEqual(original.read_bytes(), b"existing database placeholder")
 
