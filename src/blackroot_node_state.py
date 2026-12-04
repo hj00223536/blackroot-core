@@ -124,9 +124,12 @@ class PersistentNodeState:
         self.headers = PersistentHeaderStore(
             header_path, pow_limit, genesis,
             adjusted_time_provider=adjusted_time_provider,
+            _allow_standalone=True,
         )
-        self.utxos = UTXOStore(utxo_path)
-        self.recovery_journal = NodeRecoveryJournal(journal_path)
+        self.utxos = UTXOStore(utxo_path, _allow_standalone=True)
+        self.recovery_journal = NodeRecoveryJournal(
+            journal_path, _allow_standalone=True
+        )
         self.utxos.verify_integrity(
             require_authenticated_bootstrap=self.require_authenticated_bootstrap
         )
