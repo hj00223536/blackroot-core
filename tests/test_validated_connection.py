@@ -33,7 +33,7 @@ class ValidatedConnectionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.store = UTXOStore(Path(self.tmp.name) / "chain.sqlite")
+        self.store = UTXOStore(Path(self.tmp.name) / "chain.sqlite", _allow_standalone=True)
         self.genesis = mined_block([coinbase(0)], bytes(32), 1)
         self.headers = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
 
@@ -100,7 +100,7 @@ class ValidatedConnectionTests(unittest.TestCase):
 
         path = Path(self.tmp.name) / "connection-lifecycle.sqlite"
         with patch("src.blackroot_utxo_db.sqlite3.connect", side_effect=tracking_connect):
-            store = UTXOStore(path)
+            store = UTXOStore(path, _allow_standalone=True)
             self.assertEqual(store.count(), 0)
             self.assertIsNone(store.tip())
 
@@ -113,19 +113,19 @@ class ValidatedConnectionTests(unittest.TestCase):
         shared_path = Path(self.tmp.name) / "shared.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertEqual(
                     store.connect_validated_block(self.genesis, 0, self.headers), 0
                 )
                 self.assertEqual(store.tip(), (0, self.genesis.header.hash))
-        reopened = UTXOStore(shared_path)
+        reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (0, self.genesis.header.hash))
 
     def test_store_does_not_close_coordinator_owned_connection(self):
         shared_path = Path(self.tmp.name) / "borrowed-connection.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertEqual(store.count(), 0)
                 self.assertIsNone(store.tip())
                 self.assertTrue(coordinator.is_open)
@@ -137,7 +137,7 @@ class ValidatedConnectionTests(unittest.TestCase):
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with self.assertRaisesRegex(RuntimeError, "abort after block connection"):
                 with coordinator.transaction() as connection:
-                    store = UTXOStore(shared_path, connection=connection)
+                    store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                     store.connect_validated_block(self.genesis, 0, self.headers)
                     self.assertEqual(store.tip(), (0, self.genesis.header.hash))
                     raise RuntimeError("abort after block connection")
@@ -151,7 +151,7 @@ class ValidatedConnectionTests(unittest.TestCase):
         shared_path = Path(self.tmp.name) / "no-outer.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with self.assertRaisesRegex(RuntimeError, "active outer transaction"):
-                UTXOStore(shared_path, connection=coordinator.connection)
+                UTXOStore(shared_path, connection=coordinator.connection, _allow_standalone=True)
 
 
 if __name__ == "__main__":
