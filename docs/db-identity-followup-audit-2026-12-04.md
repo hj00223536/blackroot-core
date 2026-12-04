@@ -35,3 +35,25 @@ The test suite on this head passes 859 tests on Python 3.12 and 859 tests on Pyt
 - Passing CI does not prove production security or full consensus correctness.
 - This audit does not authorize a merge or Mainnet launch.
 - The current local candidate remains a development/test network only.
+
+
+## Follow-up implementation — current PR head
+
+The original inventory above records the state at its stated historical commit. The following changes have since been implemented on PR #32:
+
+- The direct coordinated `PersistentNodeState(..., database_path=...)` constructor now rejects a missing held data-directory lock or missing identity binding before opening SQLite.
+- `open_coordinated` now requires both `data_dir` and `identity_binding` and delegates to `open_locked`; the old unlocked wrapper is no longer available.
+- `import_snapshot_set_to_coordinated_database` now requires an explicit `DatabaseIdentityBinding`, acquires the destination `DataDirectoryLock` before creating the target, and persists the canonical identity record in the initial target transaction.
+- `validate_coordinated_staging_database` now requires the caller's expected identity binding and validates/reopens the staging database through the locked lifecycle.
+- Migration test fixtures were changed to use the locked identity-bound open path. The importer retains failure cleanup for incomplete targets and SQLite sidecars.
+
+The first CI run after tightening `open_coordinated` exposed four staging tests that still depended on the old unlocked wrapper. Those call sites were migrated rather than restoring the bypass. CI for head `69d3627194708877cbc8e8527550c816affcdd9c` is currently running; no passing result is claimed yet.
+
+## Remaining unclosed items
+
+- Standalone `UTXOStore(path)`, `PersistentHeaderStore(path, ...)`, and `NodeRecoveryJournal(path)` still have writable standalone constructors for compatibility/tests. Their production exclusion must be enforced or the APIs must be gated before production.
+- Review any additional offline replay, snapshot, and migration writers not covered by the newly locked coordinated importer.
+- Add focused tests for missing identity binding on import, concurrent destination initialization, and preservation of all database/sidecar bytes on rejected identity.
+- Independent security review remains mandatory.
+
+No network identity, genesis, magic, protocol, ports, consensus, or monetary policy was changed. No merge or Mainnet launch is authorized by this follow-up.
