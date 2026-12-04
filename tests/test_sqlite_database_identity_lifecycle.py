@@ -1,0 +1,117 @@
+"""Fail-closed tests for the locked SQLite database identity lifecycle."""
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.blackroot_data_dir_lock import DataDirectoryLock
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_sqlite import SQLiteTransactionCoordinator
+
+
+def binding(*, network_byte=1):
+    return DatabaseIdentityBinding(
+        schema_version=6,
+        network_id=bytes([network_byte]) * 32,
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=bytes.fromhex("23" * 32),
+        pow_limit=(1 << 240) - 1,
+    )
+
+
+def database_snapshot(path):
+    """Capture database and SQLite sidecars byte-for-byte."""
+    result = {}
+    for candidate in (
+        path,
+        Path(str(path) + "-wal"),
+        Path(str(path) + "-shm"),
+        Path(str(path) + "-journal"),
+    ):
+        result[candidate.name] = candidate.read_bytes() if candidate.exists() else None
+    return result
+
+
+class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp.name)
+        self.directory.chmod(0o700)
+        self.database = self.directory / "node.sqlite"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def held_lock(self):
+        return DataDirectoryLock(self.directory).acquire()
+
+    def test_new_database_is_bound_atomically_in_first_transaction(self):
+        expected = binding()
+        with self.held_lock() as lock:
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=expected, data_directory_lock=lock
+            ) as coordinator:
+                with coordinator.transaction():
+                    pass
+
+        connection = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)
+        try:
+            rows = dict(connection.execute(
+                "SELECT key, value FROM blackroot_database_identity"
+            ).fetchall())
+        finally:
+            connection.close()
+        self.assertEqual(DatabaseIdentityBinding.from_metadata(rows), expected)
+
+    def test_legacy_unbound_database_is_rejected_without_mutation(self):
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute("CREATE TABLE legacy_state(value TEXT)")
+            connection.execute("INSERT INTO legacy_state VALUES('preserve-me')")
+            connection.commit()
+        finally:
+            connection.close()
+        before = database_snapshot(self.database)
+
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "no BLACKROOT identity"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("unbound database must not open")
+
+        self.assertEqual(database_snapshot(self.database), before)
+
+    def test_mismatched_identity_is_rejected_without_mutation(self):
+        with self.held_lock() as lock:
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=binding(),
+                data_directory_lock=lock,
+            ) as coordinator:
+                with coordinator.transaction():
+                    pass
+        before = database_snapshot(self.database)
+
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(network_byte=2),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("mismatched database must not open")
+
+        self.assertEqual(database_snapshot(self.database), before)
+
+    def test_identity_enforcement_requires_held_directory_lock(self):
+        with self.assertRaisesRegex(RuntimeError, "held data-directory lock"):
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=binding()
+            ):
+                self.fail("database must not open without lock")
+        self.assertFalse(self.database.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
