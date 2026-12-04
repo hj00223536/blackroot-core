@@ -53,6 +53,12 @@ def _identity_binding(genesis, pow_limit):
     )
 
 
+def _default_identity_binding():
+    genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
+    pow_limit = decode_compact_target(0x207fffff)
+    return _identity_binding(genesis, pow_limit)
+
+
 def _open_locked_state(database, pow_limit, genesis):
     database = Path(database)
     database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -372,6 +378,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         result = import_snapshot_set_to_coordinated_database(
             snapshots["header"], snapshots["utxo"], snapshots["journal"],
             destination, batch_size=2,
+            identity_binding=_default_identity_binding(),
         )
         self.assertEqual(result["status"], "coordinated_staging_database_created")
         self.assertTrue(result["migration_performed"])
@@ -585,7 +592,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             db.commit()
         with self.assertRaisesRegex(RuntimeError, "row counts do not match"):
             validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
         with _managed_sqlite(staged) as db:
             db.execute(
                 "UPDATE blackroot_import_manifest SET row_counts_json=? WHERE singleton=1",
@@ -650,9 +658,10 @@ class SQLiteSnapshotTests(unittest.TestCase):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "node-reopen.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
-        report = validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000)
+        report = validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(report["status"], "coordinated_node_reopen_passed")
         self.assertTrue(report["coordinated"])
         self.assertEqual(report["header_height"], 0)
@@ -688,7 +697,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         with patch.object(migration_module, "_sha256_file", side_effect=changed_hash):
             with self.assertRaisesRegex(RuntimeError, "source snapshot changed"):
                 import_snapshot_set_to_coordinated_database(
-                    *snapshots, destination, batch_size=2
+                    *snapshots, destination, batch_size=2,
+                    identity_binding=_default_identity_binding(),
                 )
 
         self.assertFalse(destination.exists())
@@ -725,7 +735,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(OSError, "injected second-source"):
                 import_snapshot_set_to_coordinated_database(
-                    *snapshots, destination
+                    *snapshots, destination,
+                    identity_binding=_default_identity_binding(),
                 )
 
         self.assertEqual(len(opened), 1)
