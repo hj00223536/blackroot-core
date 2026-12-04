@@ -143,7 +143,22 @@ class SQLiteTransactionCoordinator:
             raise RuntimeError("database path must be a regular file")
         if path.stat().st_size == 0:
             return
-        uri = "file:" + quote(str(path.resolve()), safe="/") + "?mode=ro"
+        wal_path = Path(str(path) + "-wal")
+        shm_path = Path(str(path) + "-shm")
+        rollback_journal = Path(str(path) + "-journal")
+        if rollback_journal.exists():
+            raise RuntimeError(
+                "database has a rollback journal; refusing preflight that could trigger recovery"
+            )
+        if wal_path.exists() and not shm_path.exists():
+            raise RuntimeError(
+                "database has a WAL without its shared-memory sidecar; refusing unsafe read-only preflight"
+            )
+        # immutable=1 prevents SQLite from creating a missing -shm file for
+        # a clean, checkpointed database. If a WAL is present, use ordinary
+        # read-only mode only when its existing -shm companion is available.
+        query = "mode=ro" if wal_path.exists() else "mode=ro&immutable=1"
+        uri = "file:" + quote(str(path.resolve()), safe="/") + "?" + query
         connection = sqlite3.connect(uri, uri=True, timeout=self.timeout)
         try:
             self._validate_identity_connection(connection)
