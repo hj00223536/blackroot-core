@@ -1,5 +1,7 @@
 """Fail-closed tests for the locked SQLite database identity lifecycle."""
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -216,6 +218,69 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
                 ):
                     self.fail("rollback journal must fail closed")
         self.assertEqual(database_snapshot(self.database), before)
+
+    def test_concurrent_process_initialization_serializes_and_binds_once(self):
+        script = r"""
+import sys
+from pathlib import Path
+from src.blackroot_data_dir_lock import DataDirectoryLock
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_sqlite import SQLiteTransactionCoordinator
+
+directory = Path(sys.argv[1])
+database = directory / "node.sqlite"
+expected = DatabaseIdentityBinding(
+    schema_version=6,
+    network_id=bytes([1]) * 32,
+    message_magic=bytes.fromhex("a1b2c3d4"),
+    protocol_version=2,
+    genesis_hash=bytes.fromhex("23" * 32),
+    pow_limit=(1 << 240) - 1,
+)
+with DataDirectoryLock(directory) as lock:
+    with SQLiteTransactionCoordinator(
+        database, identity_binding=expected, data_directory_lock=lock
+    ) as coordinator:
+        with coordinator.transaction():
+            pass
+"""
+        repository_root = Path(__file__).resolve().parents[1]
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(self.directory)],
+                cwd=repository_root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        results = [process.communicate(timeout=20) for process in processes]
+        self.assertEqual(
+            [process.returncode for process in processes],
+            [0, 0],
+            msg="\n".join(
+                f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                for process, (stdout, stderr) in zip(processes, results)
+            ),
+        )
+
+        connection = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True)
+        try:
+            rows = dict(connection.execute(
+                "SELECT key, value FROM blackroot_database_identity"
+            ).fetchall())
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM blackroot_database_identity"
+                ).fetchone()[0],
+                6,
+            )
+        finally:
+            connection.close()
+        self.assertEqual(
+            DatabaseIdentityBinding.from_metadata(rows), binding()
+        )
 
     def test_identity_enforcement_requires_held_directory_lock(self):
         with self.assertRaisesRegex(RuntimeError, "held data-directory lock"):
