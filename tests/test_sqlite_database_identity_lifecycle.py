@@ -44,7 +44,7 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
         self.temp.cleanup()
 
     def held_lock(self):
-        return DataDirectoryLock(self.directory).acquire()
+        return DataDirectoryLock(self.directory)
 
     def test_new_database_is_bound_atomically_in_first_transaction(self):
         expected = binding()
