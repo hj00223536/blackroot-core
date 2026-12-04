@@ -108,6 +108,7 @@ raise SystemExit("expected abrupt exit did not occur")
             recovered = PersistentNodeState(
                 headers_path, utxos_path, POW_LIMIT, genesis.header,
                 adjusted_time_provider=lambda: 1_800_000_100,
+                _allow_legacy_standalone=True,
             )
             try:
                 # The SQLite UTXO transaction rolls back; startup reconciles the
