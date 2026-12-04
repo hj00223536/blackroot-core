@@ -111,6 +111,25 @@ class SQLiteTransactionCoordinator:
         if identity_binding is not None and (data_directory_lock is None or not data_directory_lock.is_held):
             raise RuntimeError("database identity enforcement requires the held data-directory lock")
 
+    def _validate_identity_connection(self, connection: sqlite3.Connection) -> None:
+        """Validate identity using an already-open connection without writing."""
+        if self.identity_binding is None:
+            return
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "blackroot_database_identity" not in tables:
+            if tables:
+                raise RuntimeError(
+                    "existing database has no BLACKROOT identity; refusing to modify it"
+                )
+            return
+        rows = connection.execute(
+            "SELECT key, value FROM blackroot_database_identity"
+        ).fetchall()
+        actual = DatabaseIdentityBinding.from_metadata(dict(rows))
+        self.identity_binding.require_match(actual)
+
     def _preflight_identity_readonly(self) -> None:
         """Validate an existing database without creating or changing it."""
         if self.identity_binding is None:
@@ -127,14 +146,7 @@ class SQLiteTransactionCoordinator:
         uri = "file:" + quote(str(path.resolve()), safe="/") + "?mode=ro"
         connection = sqlite3.connect(uri, uri=True, timeout=self.timeout)
         try:
-            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "blackroot_database_identity" not in tables:
-                if tables:
-                    raise RuntimeError("existing database has no BLACKROOT identity; refusing to modify it")
-                return
-            rows = connection.execute("SELECT key, value FROM blackroot_database_identity").fetchall()
-            actual = DatabaseIdentityBinding.from_metadata(dict(rows))
-            self.identity_binding.require_match(actual)
+            self._validate_identity_connection(connection)
         finally:
             connection.close()
 
@@ -159,6 +171,9 @@ class SQLiteTransactionCoordinator:
         self._preflight_identity_readonly()
         connection = sqlite3.connect(self.path, timeout=self.timeout)
         try:
+            # Revalidate after acquiring the writable handle but before any
+            # PRAGMA or journal-mode transition can mutate database state.
+            self._validate_identity_connection(connection)
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute(f"PRAGMA busy_timeout = {int(self.timeout * 1000)}")
             # Concurrent processes may open a new database simultaneously.
