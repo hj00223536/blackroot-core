@@ -174,6 +174,49 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
                     self.fail("empty database with sidecars must not initialize")
         self.assertEqual(database_snapshot(self.database), before)
 
+    def test_wal_without_shared_memory_is_rejected_without_mutation(self):
+        with self.held_lock() as lock:
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=binding(),
+                data_directory_lock=lock,
+            ) as coordinator:
+                with coordinator.transaction():
+                    pass
+        wal = Path(str(self.database) + "-wal")
+        shm = Path(str(self.database) + "-shm")
+        wal.write_bytes(b"orphan wal")
+        if shm.exists():
+            shm.unlink()
+        before = database_snapshot(self.database)
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "WAL without its shared-memory sidecar"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("WAL without SHM must fail closed")
+        self.assertEqual(database_snapshot(self.database), before)
+
+    def test_rollback_journal_is_rejected_without_mutation(self):
+        with self.held_lock() as lock:
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=binding(),
+                data_directory_lock=lock,
+            ) as coordinator:
+                with coordinator.transaction():
+                    pass
+        journal = Path(str(self.database) + "-journal")
+        journal.write_bytes(b"unrecovered journal")
+        before = database_snapshot(self.database)
+        with self.held_lock() as lock:
+            with self.assertRaisesRegex(RuntimeError, "rollback journal"):
+                with SQLiteTransactionCoordinator(
+                    self.database, identity_binding=binding(),
+                    data_directory_lock=lock,
+                ):
+                    self.fail("rollback journal must fail closed")
+        self.assertEqual(database_snapshot(self.database), before)
+
     def test_identity_enforcement_requires_held_directory_lock(self):
         with self.assertRaisesRegex(RuntimeError, "held data-directory lock"):
             with SQLiteTransactionCoordinator(
