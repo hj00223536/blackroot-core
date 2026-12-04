@@ -44,7 +44,8 @@ def _write_config(path):
     block_hash = _sha256d(header)
     assert int.from_bytes(block_hash, "little") <= POW_LIMIT
     config = {
-        "network_id": "blackroot-local-process-smoke",
+        "network_name": "BLACKROOT Local Process Smoke Test",
+        "network_id": "0000000000000000000000000000000000000000000000000000000000000001",
         "message_magic": "b2a1c3d4",
         "protocol_version": 1,
         "genesis_header": {
