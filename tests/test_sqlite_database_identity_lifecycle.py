@@ -64,6 +64,23 @@ class SQLiteDatabaseIdentityLifecycleTests(unittest.TestCase):
             connection.close()
         self.assertEqual(DatabaseIdentityBinding.from_metadata(rows), expected)
 
+    def test_wal_is_enabled_only_after_identity_transaction_commits(self):
+        expected = binding()
+        with self.held_lock() as lock:
+            with SQLiteTransactionCoordinator(
+                self.database, identity_binding=expected, data_directory_lock=lock
+            ) as coordinator:
+                before = coordinator._connection.execute(
+                    "PRAGMA journal_mode"
+                ).fetchone()[0].lower()
+                self.assertNotEqual(before, "wal")
+                with coordinator.transaction():
+                    pass
+                after = coordinator._connection.execute(
+                    "PRAGMA journal_mode"
+                ).fetchone()[0].lower()
+                self.assertEqual(after, "wal")
+
     def test_legacy_unbound_database_is_rejected_without_mutation(self):
         connection = sqlite3.connect(self.database)
         try:
