@@ -176,3 +176,18 @@ CI on PR head `b2156f7a2e9a87fdc155f3a931effbbd18aed470` is green:
 The earlier byte-for-byte rejection tests in `tests/test_sqlite_database_identity_lifecycle.py` cover mismatched, malformed, unbound, orphan-WAL, WAL-without-SHM, empty-with-sidecar, and rollback-journal states by comparing the main database and all four SQLite file paths (main, WAL, SHM, rollback journal) before and after rejection. This is test evidence for the exercised fixtures, not a general proof against every filesystem race.
 
 The remaining production blockers are unchanged: standalone store constructors remain writable prototype/test/offline APIs; the private legacy opt-in is not a security boundary; the full offline writer inventory and independent security review remain outstanding. No merge or Mainnet launch is authorized.
+
+
+## Standalone store constructor gate — implementation in progress
+
+The three store constructors now reject standalone writable initialization by default:
+
+- `UTXOStore(...)` requires a coordinator-owned connection, unless the caller explicitly passes private `_allow_standalone=True` for offline/test compatibility.
+- `PersistentHeaderStore(...)` applies the same default-deny rule.
+- `NodeRecoveryJournal(...)` applies the same default-deny rule.
+
+The production `PersistentNodeState.open_locked(...)` path already injects the shared coordinator connection and therefore does not use the opt-in. The legacy split-store compatibility constructor now explicitly opts in, and remains disabled by default at the `PersistentNodeState` entrypoint.
+
+Regression tests were added for all three store classes: a default standalone constructor must raise before the target database file is created. Existing offline/test fixtures were updated to pass the explicit opt-in. Relevant test modules updated include the persistent header store, recovery journal coordinator, UTXO store, persistent node state, UTXO reorganization integration, SQLite crash recovery/online backup, and reorg process-crash recovery tests.
+
+Important limitation: `_allow_standalone=True` is a compatibility switch, not a security boundary against arbitrary in-process Python code. CI for this new constructor gate has not yet been confirmed green. Do not merge or deploy until all remaining direct call sites are inventoried, full CI is green, and independent security review is complete.
