@@ -2,6 +2,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from src.blackroot_trust_checkpoint import TrustCheckpointStore
@@ -153,7 +154,7 @@ class TrustCheckpointStoreTests(unittest.TestCase):
             )
 
         # Preserve a consistent old snapshot after all writers have closed.
-        with sqlite3.connect(self.path) as source, sqlite3.connect(backup_path) as backup:
+        with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(backup_path)) as backup:
             source.backup(backup)
 
         with TrustCheckpointStore(self.path) as store:
