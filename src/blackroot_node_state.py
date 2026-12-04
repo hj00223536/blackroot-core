@@ -67,6 +67,7 @@ class PersistentNodeState:
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
         _data_directory_lock: DataDirectoryLock | None = None,
+        _database_identity_binding=None,
     ) -> None:
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
@@ -76,7 +77,7 @@ class PersistentNodeState:
         self._data_directory_lock = _data_directory_lock
         self._coordinator: SQLiteTransactionCoordinator | None = None
         if database_path is not None:
-            coordinator = SQLiteTransactionCoordinator(database_path)
+            coordinator = SQLiteTransactionCoordinator(database_path, identity_binding=_database_identity_binding, data_directory_lock=_data_directory_lock)
             coordinator.__enter__()
             self._coordinator = coordinator
             try:
@@ -137,6 +138,7 @@ class PersistentNodeState:
         *,
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
+        identity_binding=None,
     ) -> "PersistentNodeState":
         """Open coordinated node state while holding its data-directory lock.
 
@@ -145,6 +147,8 @@ class PersistentNodeState:
         the locked directory. Legacy constructors remain available for tests
         and compatibility, and do not provide this process-ownership guarantee.
         """
+        if identity_binding is None:
+            raise ValueError("open_locked requires an explicit database identity binding")
         requested_directory = Path(data_dir).expanduser()
         if not requested_directory.is_absolute():
             requested_directory = Path.cwd() / requested_directory
@@ -206,6 +210,7 @@ class PersistentNodeState:
                 adjusted_time_provider=adjusted_time_provider,
                 require_authenticated_bootstrap=require_authenticated_bootstrap,
                 _data_directory_lock=lock,
+                _database_identity_binding=identity_binding,
             )
         except BaseException:
             lock.release()
