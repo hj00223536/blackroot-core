@@ -28,6 +28,8 @@ from src.blackroot_blocks import Block, COINBASE_INDEX, ZERO_TXID
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_consensus import block_subsidy, block_work, check_proof_of_work, decode_compact_target
 from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 
 from src.blackroot_storage_migration import (
     create_consistent_sqlite_snapshot,
@@ -40,6 +42,27 @@ from src.blackroot_storage_migration import (
 )
 
 
+def _identity_binding(genesis, pow_limit):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=bytes.fromhex("42" * 32),
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=genesis.hash,
+        pow_limit=pow_limit,
+    )
+
+
+def _open_locked_state(database, pow_limit, genesis):
+    database = Path(database)
+    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    database.parent.chmod(0o700)
+    return PersistentNodeState.open_coordinated(
+        database, pow_limit, genesis,
+        data_dir=database.parent,
+        identity_binding=_identity_binding(genesis, pow_limit),
+        adjusted_time_provider=lambda: 1_000_000,
+    )
 
 
 def _crash_import_after_copy(header, utxo, journal, destination):
@@ -412,7 +435,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         pow_limit = decode_compact_target(0x207fffff)
         with self.assertRaisesRegex(RuntimeError, "no completed import manifest"):
             validate_coordinated_staging_database(destination, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
 
     def test_real_legacy_stores_snapshot_import_and_reopen_with_active_genesis(self):
         pow_limit = decode_compact_target(0x207fffff)
@@ -492,13 +516,15 @@ class SQLiteSnapshotTests(unittest.TestCase):
             staged,
             batch_size=2,
             adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit),
         )
         self.assertEqual(imported["status"], "coordinated_staging_database_created")
         artifact = inspect_staged_import_artifact(staged)
         self.assertEqual(artifact["status"], "complete_import_manifest_present")
         self.assertFalse(artifact["production_validated"])
         reopened = validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-            require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000)
+            require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(reopened["status"], "coordinated_node_reopen_passed")
         self.assertEqual(reopened["utxo_tip"], (expected_tip[0], expected_tip[1].hex()))
         self.assertEqual(reopened["header_height"], 2)
@@ -507,7 +533,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
         # Prove the imported staging database is operational, not merely
         # readable: connect one further valid block, close, and reopen again.
-        resumed = PersistentNodeState.open_coordinated(staged, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        resumed = _open_locked_state(staged, pow_limit, genesis)
         height = 3
         resumed_coinbase = Transaction(
             1,
@@ -536,7 +562,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         resumed.close()
 
         reopened_again = validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-            require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+            require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(reopened_again["status"], "coordinated_node_reopen_passed")
         self.assertEqual(reopened_again["utxo_tip"], (3, resumed_header.hash.hex()))
         self.assertEqual(reopened_again["header_best_hash"], resumed_header.hash.hex())
@@ -570,11 +597,12 @@ class SQLiteSnapshotTests(unittest.TestCase):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "node-without-import-marker.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
         with self.assertRaisesRegex(RuntimeError, "no completed import manifest"):
             validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
 
     def test_schema_v2_coordinated_reopen_refuses_without_mutating_staging_database(self):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
@@ -606,7 +634,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             RuntimeError,
             "schema-v2 migration requires a verified reindex from genesis",
         ):
-            validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000)
+            validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
 
         self.assertEqual(snapshot(), before)
         with _managed_sqlite(database) as db:
