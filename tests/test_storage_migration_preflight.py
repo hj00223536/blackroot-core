@@ -488,7 +488,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         utxo_path = self.root / "legacy-utxo.sqlite"
         journal_path = self.root / "legacy-journal.sqlite"
         state = PersistentNodeState(header_path, utxo_path, pow_limit, genesis,
-            recovery_journal_path=journal_path, adjusted_time_provider=lambda: 1_000_000)
+            recovery_journal_path=journal_path, adjusted_time_provider=lambda: 1_000_000,
+            _allow_legacy_standalone=True)
         self.assertEqual(state.connect_best_block(block, 0), 0)
 
         # Build and activate two descendants so the snapshot/import/reopen
