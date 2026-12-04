@@ -43,7 +43,7 @@ class DatabaseIdentityBindingTests(unittest.TestCase):
 
     def test_noncanonical_hex_and_decimal_are_rejected(self):
         metadata = self.binding.to_metadata()
-        bad_hex = dict(metadata, network_id=metadata["network_id"].upper())
+        bad_hex = dict(metadata, network_id="AB" * 32)
         with self.assertRaisesRegex(ValueError, "network_id"):
             DatabaseIdentityBinding.from_metadata(bad_hex)
         bad_decimal = dict(metadata, protocol_version="01")
