@@ -147,8 +147,6 @@ class PersistentNodeState:
         the locked directory. Legacy constructors remain available for tests
         and compatibility, and do not provide this process-ownership guarantee.
         """
-        if identity_binding is None:
-            raise ValueError("open_locked requires an explicit database identity binding")
         requested_directory = Path(data_dir).expanduser()
         if not requested_directory.is_absolute():
             requested_directory = Path.cwd() / requested_directory
@@ -201,6 +199,8 @@ class PersistentNodeState:
                     raise RuntimeError(
                         f"SQLite database path must not have hard-link aliases: {candidate.name}"
                     )
+            if identity_binding is None:
+                raise ValueError("open_locked requires an explicit database identity binding")
             return cls(
                 database,
                 database,
