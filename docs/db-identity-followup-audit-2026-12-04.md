@@ -97,3 +97,27 @@ This is a production-hardening blocker, not a passing claim. Before any producti
 - remove the legacy mode and migrate remaining callers to the locked, identity-bound coordinator.
 
 The standalone store constructors remain writable as well. Their presence must not be treated as harmless solely because the normal CLI currently uses the coordinated path; independent review must verify no alternate runtime or service entrypoint can reach them.
+
+## Additional entrypoint reachability finding (2026-12-04)
+
+A source review of `src/blackroot_node_state.py` found that the public
+`PersistentNodeState` constructor still has a legacy multi-file branch when
+`database_path` is omitted. That branch directly constructs
+`PersistentHeaderStore(header_path, ...)`, `UTXOStore(utxo_path)`, and
+`NodeRecoveryJournal(journal_path)` without a coordinator, data-directory
+lock, or canonical identity binding (currently around lines 113-126).
+
+This is not merely three isolated standalone test constructors: it is also a
+reachable `PersistentNodeState` initialization path. Production node startup
+must be verified to use only `open_locked`, and the legacy branch must be
+explicitly gated or removed from production-facing use before any production
+launch. Existing compatibility tests may continue to exercise it only under
+an explicit test/offline classification. Do not treat the documentation-only
+classification as enforcement.
+
+The snapshot-set importer and SQLite snapshot writer were also rechecked:
+both acquire a destination `DataDirectoryLock` before reserving/opening the
+output. The importer writes the identity record in its initial transaction;
+the snapshot writer remains a byte-preserving/offline snapshot operation and
+does not itself convert an arbitrary source database into a production-ready
+identity-bound database.
