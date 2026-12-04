@@ -68,7 +68,10 @@ class PersistentNodeState:
         require_authenticated_bootstrap: bool = False,
         _data_directory_lock: DataDirectoryLock | None = None,
         _database_identity_binding=None,
+        _allow_legacy_standalone: bool = False,
     ) -> None:
+        if not isinstance(_allow_legacy_standalone, bool):
+            raise TypeError("_allow_legacy_standalone must be a bool")
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         self.require_authenticated_bootstrap = require_authenticated_bootstrap
@@ -85,6 +88,11 @@ class PersistentNodeState:
                 )
         self._data_directory_lock = _data_directory_lock
         self._coordinator: SQLiteTransactionCoordinator | None = None
+        if database_path is None and not _allow_legacy_standalone:
+            raise RuntimeError(
+                "legacy standalone multi-file node state is disabled by default; "
+                "use open_locked for node operation or explicitly opt in for offline compatibility"
+            )
         if database_path is not None:
             coordinator = SQLiteTransactionCoordinator(database_path, identity_binding=_database_identity_binding, data_directory_lock=_data_directory_lock)
             coordinator.__enter__()
