@@ -87,3 +87,13 @@ Earlier failed runs on intermediate heads exposed test-fixture assumptions about
 - Obtain independent security review of path/sidecar races, lock ownership, SQLite WAL behavior, and identity binding.
 
 No network identity, genesis, magic, protocol, ports, consensus, or monetary policy was changed. PR #32 remains draft and unmerged. No Mainnet launch is authorized.
+
+## Additional constructor reachability finding
+
+A source-level follow-up confirmed that the normal node CLI in `src/blackroot_node.py` calls `PersistentNodeState.open_locked`. However, `PersistentNodeState.__init__` still retains a legacy multi-file mode when `database_path=None`: it opens separate writable `PersistentHeaderStore`, `UTXOStore`, and `NodeRecoveryJournal` instances without the shared database identity binding or the coordinated lock lifecycle. This mode is used by compatibility and test paths and is not the normal node CLI path, but it remains publicly callable.
+
+This is a production-hardening blocker, not a passing claim. Before any production launch, either:
+- gate the legacy multi-file constructor behind an explicit, clearly named legacy/test opt-in and update its tests/callers; or
+- remove the legacy mode and migrate remaining callers to the locked, identity-bound coordinator.
+
+The standalone store constructors remain writable as well. Their presence must not be treated as harmless solely because the normal CLI currently uses the coordinated path; independent review must verify no alternate runtime or service entrypoint can reach them.
