@@ -368,7 +368,13 @@ class UTXOStore:
         return block
 
     def add_genesis_output(self, outpoint: OutPoint, output: TxOutput) -> None:
-        """Insert a trusted bootstrap output; caller must authenticate its origin."""
+        """Insert a trusted bootstrap output in standalone/offline mode only.
+
+        Coordinator-owned stores must use an authenticated Genesis/manifest
+        bootstrap path. That verifier is not implemented in this prototype,
+        so this low-level issuance helper is deliberately unavailable there.
+        """
+        self._require_standalone_transaction("add_genesis_output")
         if not isinstance(outpoint, OutPoint) or not isinstance(output, TxOutput):
             raise TypeError("expected OutPoint and TxOutput")
         with self._write_scope() as db:
@@ -415,7 +421,8 @@ class UTXOStore:
             return db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0]
 
     def apply(self, tx: Transaction) -> int:
-        """Atomically spend inputs and create outputs; returns fee in atomic units."""
+        """Accounting-only mutation for standalone/offline use, never node state."""
+        self._require_standalone_transaction("apply")
         if not isinstance(tx, Transaction):
             raise TypeError("tx must be a Transaction")
         with self._write_scope() as db:
