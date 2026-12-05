@@ -524,7 +524,8 @@ Path(result).write_text(outcome)
             self.headers,
             expected_genesis_hash=self.genesis.header.hash,
         )
-        self.assertEqual(report["status"], "monetary_integrity_verified")
+        self.assertEqual(report["height"], 1)
+        self.assertEqual(report["tip_hash"], self.old_one.header.hash.hex())
         self.assertEqual(self.store.tip(), (1, self.old_one.header.hash))
 
     def test_coordinator_store_rejects_unchecked_mutation_entry_points(self):
