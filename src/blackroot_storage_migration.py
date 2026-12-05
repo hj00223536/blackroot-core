@@ -978,67 +978,77 @@ def snapshot_legacy_node_databases(
     names may exist. If any step fails, only snapshots created by this call
     are removed.
     """
-    source_report = inspect_legacy_node_databases(
-        header_path, utxo_path, recovery_journal_path
-    )
-    directory = Path(snapshot_directory).expanduser().resolve(strict=True)
-    if not directory.is_dir():
-        raise ValueError(f"snapshot destination is not a directory: {directory}")
-
     sources = {
         "header": Path(header_path).expanduser().resolve(strict=True),
         "utxo": Path(utxo_path).expanduser().resolve(strict=True),
         "journal": Path(recovery_journal_path).expanduser().resolve(strict=True),
     }
-    destinations = {
-        kind: directory / f"blackroot-{kind}-snapshot.sqlite"
-        for kind in ("header", "utxo", "journal")
-    }
+    # Acquire every source directory's canonical node lock before inspection
+    # and retain it until all three SQLite backups and cross-store checks finish.
+    # A running BLACKROOT writer using the normal locked lifecycle therefore
+    # makes this offline snapshot fail closed instead of producing a mixed-time set.
+    source_directories = sorted({path.parent for path in sources.values()}, key=str)
+    from contextlib import ExitStack
+    with ExitStack() as source_locks:
+        for source_directory in source_directories:
+            source_locks.enter_context(DataDirectoryLock(source_directory))
 
-    for kind, destination in destinations.items():
-        if destination.exists():
-            raise FileExistsError(
-                f"{kind} snapshot already exists: {destination}"
-            )
-        if destination.resolve(strict=False) in sources.values():
-            raise ValueError(f"{kind} snapshot aliases a source database")
-
-    created = []
-    try:
-        reports = {}
-        for kind in ("header", "utxo", "journal"):
-            reports[kind] = create_consistent_sqlite_snapshot(
-                sources[kind], destinations[kind]
-            )
-            created.append(destinations[kind])
-
-        snapshot_report = validate_snapshot_set_consistency(
-            destinations["header"],
-            destinations["utxo"],
-            destinations["journal"],
-            adjusted_time_provider=adjusted_time_provider,
+        source_report = inspect_legacy_node_databases(
+            sources["header"], sources["utxo"], sources["journal"]
         )
-        return {
-            "status": "snapshots_validated",
-            "migration_performed": False,
-            "source_files_modified": False,
-            "source_preflight": source_report,
-            "snapshots": reports,
-            "snapshot_preflight": snapshot_report,
+        directory = Path(snapshot_directory).expanduser().resolve(strict=True)
+        if not directory.is_dir():
+            raise ValueError(f"snapshot destination is not a directory: {directory}")
+
+        destinations = {
+            kind: directory / f"blackroot-{kind}-snapshot.sqlite"
+            for kind in ("header", "utxo", "journal")
         }
-    except BaseException:
-        for path in created:
-            for candidate in (
-                path,
-                Path(str(path) + "-wal"),
-                Path(str(path) + "-shm"),
-                Path(str(path) + "-journal"),
-            ):
-                try:
-                    candidate.unlink()
-                except FileNotFoundError:
-                    pass
-        raise
+        for kind, destination in destinations.items():
+            if destination.exists():
+                raise FileExistsError(
+                    f"{kind} snapshot already exists: {destination}"
+                )
+            if destination.resolve(strict=False) in sources.values():
+                raise ValueError(f"{kind} snapshot aliases a source database")
+
+        created = []
+        try:
+            reports = {}
+            for kind in ("header", "utxo", "journal"):
+                reports[kind] = create_consistent_sqlite_snapshot(
+                    sources[kind], destinations[kind]
+                )
+                created.append(destinations[kind])
+
+            snapshot_report = validate_snapshot_set_consistency(
+                destinations["header"],
+                destinations["utxo"],
+                destinations["journal"],
+                adjusted_time_provider=adjusted_time_provider,
+            )
+            return {
+                "status": "snapshots_validated",
+                "migration_performed": False,
+                "source_files_modified": False,
+                "source_quiescence": "source_data_directory_locks_held",
+                "source_preflight": source_report,
+                "snapshots": reports,
+                "snapshot_preflight": snapshot_report,
+            }
+        except BaseException:
+            for path in created:
+                for candidate in (
+                    path,
+                    Path(str(path) + "-wal"),
+                    Path(str(path) + "-shm"),
+                    Path(str(path) + "-journal"),
+                ):
+                    try:
+                        candidate.unlink()
+                    except FileNotFoundError:
+                        pass
+            raise
 
 
 def validate_snapshot_set_consistency(
