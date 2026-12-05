@@ -872,9 +872,15 @@ def create_consistent_sqlite_snapshot(
     backup API captures a consistent database image, including committed WAL
     content visible to the read-only source connection.
     """
-    source = Path(source_path).expanduser().resolve(strict=True)
-    if not source.is_file():
-        raise ValueError(f"source database is not a regular file: {source}")
+    # Preserve the final path component: resolve() follows symlinks and
+    # would make a caller-supplied symlink appear to be an ordinary file.
+    source = Path(source_path).expanduser().absolute()
+    source_stat = source.lstat()
+    if not stat.S_ISREG(source_stat.st_mode):
+        raise ValueError(
+            f"source database must be a regular non-symlink file: {source}"
+        )
+    source_identity = (source_stat.st_dev, source_stat.st_ino)
 
     requested = Path(snapshot_path).expanduser()
     parent = requested.parent.resolve(strict=True)
@@ -893,6 +899,15 @@ def create_consistent_sqlite_snapshot(
         # path. This prevents a concurrent BLACKROOT writer from racing the
         # SQLite open or replacing the reserved name between O_EXCL and use.
         destination_lock = DataDirectoryLock(parent).acquire()
+        # Recheck the caller path after acquiring the destination lock so a
+        # replacement between initial validation and snapshot setup fails closed.
+        current_source_stat = source.lstat()
+        if (
+            not stat.S_ISREG(current_source_stat.st_mode)
+            or (current_source_stat.st_dev, current_source_stat.st_ino)
+            != source_identity
+        ):
+            raise RuntimeError(f"source database identity changed before snapshot: {source}")
         descriptor = os.open(
             destination,
             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
