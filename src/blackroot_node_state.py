@@ -110,6 +110,17 @@ class PersistentNodeState:
                     self.utxos.verify_integrity(
                         require_authenticated_bootstrap=self.require_authenticated_bootstrap
                     )
+                    # A non-empty active chain must pass deterministic replay of
+                    # transaction fees, actual coinbase issuance, undo history,
+                    # and the live UTXO set before the node can become ready.
+                    # The ordinary integrity check alone compares issuance with
+                    # the persisted fee field and cannot independently establish
+                    # that fee value from the canonical block bodies.
+                    if self.utxos.tip() is not None:
+                        self.utxos.verify_monetary_integrity(
+                            self.headers.chain,
+                            expected_genesis_hash=self.headers.chain.get(0).hash,
+                        )
                     self._verify_persistent_tip()
                     self.recovery_journal.reconcile(self.utxos.tip())
             except BaseException:
