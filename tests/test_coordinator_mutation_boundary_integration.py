@@ -29,6 +29,28 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                 ).fetchall()
             self.assertEqual(tables, [])
 
+    def test_coordinator_store_rejects_direct_block_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "coordinator.sqlite"
+            with SQLiteTransactionCoordinator(path) as coordinator:
+                with coordinator.transaction() as connection:
+                    store = UTXOStore(
+                        path, connection=connection, _allow_standalone=True
+                    )
+                    with self.assertRaisesRegex(RuntimeError, "direct connect_block is disabled"):
+                        store.connect_block(None, 0)
+
+    def test_coordinator_store_rejects_direct_reorganization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "coordinator.sqlite"
+            with SQLiteTransactionCoordinator(path) as coordinator:
+                with coordinator.transaction() as connection:
+                    store = UTXOStore(
+                        path, connection=connection, _allow_standalone=True
+                    )
+                    with self.assertRaisesRegex(RuntimeError, "direct reorganize is disabled"):
+                        store.reorganize((), ())
+
     def test_coordinator_store_rejects_accounting_only_apply(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "coordinator.sqlite"
