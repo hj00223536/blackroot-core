@@ -399,12 +399,20 @@ def import_snapshot_set_to_coordinated_database(
     identity_binding: DatabaseIdentityBinding | None = None,
 ) -> dict:
     """Import from private copies made through pinned source descriptors."""
+    # Keep the final path component intact: resolve() would follow a caller-
+    # supplied symlink before O_NOFOLLOW can reject it.
     original = {
-        "header": Path(header_snapshot_path).expanduser().resolve(strict=True),
-        "utxo": Path(utxo_snapshot_path).expanduser().resolve(strict=True),
-        "journal": Path(recovery_journal_snapshot_path).expanduser().resolve(strict=True),
+        "header": Path(header_snapshot_path).expanduser().absolute(),
+        "utxo": Path(utxo_snapshot_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_snapshot_path).expanduser().absolute(),
     }
-    if len({(p.stat().st_dev, p.stat().st_ino) for p in original.values()}) != 3:
+    source_stats = {
+        kind: os.stat(path, follow_symlinks=False)
+        for kind, path in original.items()
+    }
+    if any(not stat.S_ISREG(item.st_mode) for item in source_stats.values()):
+        raise ValueError("source snapshot paths must be regular files, not symlinks")
+    if len({(item.st_dev, item.st_ino) for item in source_stats.values()}) != 3:
         raise ValueError("source snapshot paths must refer to three distinct files")
     with tempfile.TemporaryDirectory(prefix="blackroot-pinned-sources-") as private_dir:
         private = Path(private_dir)
