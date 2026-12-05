@@ -356,6 +356,34 @@ class BlockValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "script_sig length"):
             validate_block_transactions(make_block([coinbase]), self.parent, 1)
 
+    def test_coinbase_script_sig_accepts_exact_two_and_one_hundred_byte_bounds(self):
+        for script in (b"x" * 2, b"x" * 100):
+            with self.subTest(length=len(script)):
+                validate_block_transactions(
+                    make_block([make_coinbase(1, script)]), self.parent, 1
+                )
+
+    def test_coinbase_script_sig_rejects_one_hundred_and_one_bytes(self):
+        coinbase = make_coinbase(1, b"x" * 101)
+        with self.assertRaisesRegex(ValueError, "script_sig length"):
+            validate_block_transactions(make_block([coinbase]), self.parent, 1)
+
+    def test_timestamp_locktime_uses_strict_greater_than_mtp_boundary(self):
+        spend = signed_spend(
+            self.funding, self.previous_output, lock_time=500_000_000
+        )
+        block = make_block([make_coinbase(1), spend])
+        with self.assertRaisesRegex(ValueError, "non-final"):
+            validate_block_transactions(
+                block, self.parent, 600_000_000,
+                median_time_past=500_000_000,
+            )
+        result, _fees = validate_block_transactions(
+            block, self.parent, 600_000_000,
+            median_time_past=500_000_001,
+        )
+        self.assertNotIn(self.funding, result)
+
     def test_rejects_block_over_provisional_serialized_size_limit(self):
         transactions = [make_coinbase(1)]
         for index in range(1, 110):

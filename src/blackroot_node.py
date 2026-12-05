@@ -62,6 +62,7 @@ async def run_node(config: TestnetConfig, data_dir: Path, bind_host: str, connec
             config.genesis_header,
             adjusted_time_provider=adjusted_time,
             require_authenticated_bootstrap=True,
+            identity_binding=config.database_identity_binding(),
         )
         version = VersionMessage(
             protocol_version=config.protocol_version,
@@ -104,7 +105,8 @@ async def run_node(config: TestnetConfig, data_dir: Path, bind_host: str, connec
 
         print(json.dumps({
             "event": "node_started",
-            "network_id": config.network_id,
+            "network_name": config.network_name,
+            "network_id": config.network_id.to_hex(),
             "genesis_hash": config.genesis_header.display_hash,
             "height": state.headers.chain.height,
             "best_hash": state.headers.chain.tip.display_hash,

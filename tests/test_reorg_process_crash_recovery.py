@@ -13,7 +13,7 @@ class ReorganizationProcessCrashRecoveryTests(unittest.TestCase):
     def test_process_exit_during_real_reorganization_restores_pre_reorg_state(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'chain.sqlite'
-            store = UTXOStore(database)
+            store = UTXOStore(database, _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             old = mined_block(1, genesis.header.hash, 2)
             chain = HeaderChain(POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
@@ -43,7 +43,7 @@ from tests.test_reorg_atomicity import POW_LIMIT, mined_block
 from src.blackroot_chain import HeaderChain, ZERO_HASH
 from src.blackroot_utxo_db import UTXOStore
 database = sys.argv[1]
-store = UTXOStore(database)
+store = UTXOStore(database, _allow_standalone=True)
 genesis = mined_block(0, ZERO_HASH, 1)
 old = mined_block(1, genesis.header.hash, 2)
 fork_one = mined_block(1, genesis.header.hash, 3)
@@ -66,7 +66,7 @@ raise SystemExit('expected abrupt exit did not occur')
             )
             self.assertEqual(result.returncode, 74)
 
-            recovered = UTXOStore(database)
+            recovered = UTXOStore(database, _allow_standalone=True)
             with recovered._connection_scope() as db:
                 for table in tables:
                     after = db.execute(

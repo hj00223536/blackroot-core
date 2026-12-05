@@ -57,7 +57,7 @@ class UTXOReorganizationIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.store = UTXOStore(Path(self.temp.name) / "chain.sqlite")
+        self.store = UTXOStore(Path(self.temp.name) / "chain.sqlite", _allow_standalone=True)
         self.genesis = mined_block(0, ZERO_HASH, 1)
         self.headers = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
         self.old_one = mined_block(1, self.genesis.header.hash, 2)
@@ -72,7 +72,7 @@ class UTXOReorganizationIntegrationTests(unittest.TestCase):
 
     def test_concurrent_processes_archive_identical_block_body_once(self):
         path = Path(self.temp.name) / "concurrent-body-archive.sqlite"
-        UTXOStore(path)  # Initialize schema before worker processes race.
+        UTXOStore(path, _allow_standalone=True)  # Initialize schema before worker processes race.
         block = self.side_one
         barrier = Path(self.temp.name) / "release-archive-writers"
         results = [Path(self.temp.name) / ("archive-" + str(i) + ".result") for i in range(4)]
@@ -83,7 +83,7 @@ from pathlib import Path
 from src.blackroot_blocks import Block
 from src.blackroot_utxo_db import UTXOStore
 db, raw, barrier, result = sys.argv[1:]
-store = UTXOStore(db)
+store = UTXOStore(db, _allow_standalone=True)
 Path(result + ".ready").write_text("ready")
 deadline = time.monotonic() + 15
 while not Path(barrier).exists():
@@ -118,7 +118,7 @@ Path(result).write_text(stored.hex())
                     process.kill()
                     process.wait()
         self.assertEqual([bytes.fromhex(result.read_text()) for result in results], [block.header.hash] * 4)
-        reopened = UTXOStore(path)
+        reopened = UTXOStore(path, _allow_standalone=True)
         archived = reopened.load_block_body(block.header.hash)
         self.assertEqual(archived.serialize(), block.serialize())
         with reopened._connection_scope() as db:
@@ -127,7 +127,7 @@ Path(result).write_text(stored.hex())
 
     def test_conflicting_archived_body_for_same_header_fails_closed(self):
         path = Path(self.temp.name) / "conflicting-body-archive.sqlite"
-        store = UTXOStore(path)
+        store = UTXOStore(path, _allow_standalone=True)
         block = self.side_one
         original = block.serialize()
         conflicting = original + b"\x00"
@@ -162,7 +162,7 @@ Path(result).write_text(stored.hex())
 
     def test_idempotent_archive_rejects_corrupt_size_metadata(self):
         path = Path(self.temp.name) / "corrupt-size-archive.sqlite"
-        store = UTXOStore(path)
+        store = UTXOStore(path, _allow_standalone=True)
         block = self.side_one
         store.store_block_body(block)
         with _managed_sqlite(store.path) as db:
@@ -206,7 +206,7 @@ Path(result).write_text(stored.hex())
         # Initialize and populate the database before workers race to open it;
         # this isolates the test to competing block-connection transactions,
         # rather than concurrent first-time schema/WAL initialization.
-        setup_store = UTXOStore(path)
+        setup_store = UTXOStore(path, _allow_standalone=True)
         setup_headers = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
         setup_headers.add(self.old_one.header)
         setup_store.connect_validated_block(self.genesis, 0, setup_headers)
@@ -225,7 +225,7 @@ from src.blackroot_blocks import Block
 from src.blackroot_utxo_db import UTXOStore
 
 db, raw, barrier, ready, result = sys.argv[1:]
-store = UTXOStore(db)
+store = UTXOStore(db, _allow_standalone=True)
 Path(ready).write_text("ready")
 deadline = time.monotonic() + 15
 while not Path(barrier).exists():
@@ -276,7 +276,7 @@ Path(result).write_text(outcome)
         outcomes = [result_a.read_text(), result_b.read_text()]
         self.assertCountEqual(outcomes, ["accepted", "rejected"])
         expected_tip = (2, contender.header.hash)
-        final_store = UTXOStore(path)
+        final_store = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(final_store.tip(), expected_tip)
         active = final_store.active_block_headers()
         self.assertEqual(len(active), 3)
@@ -348,7 +348,7 @@ Path(result).write_text(outcome)
 
     def test_reorganization_refuses_unauthenticated_bootstrap_restore(self):
         path = Path(self.temp.name) / "ordinary-spend-reorg.sqlite"
-        store = UTXOStore(path)
+        store = UTXOStore(path, _allow_standalone=True)
         genesis = mined_block(0, ZERO_HASH, 1)
         headers = HeaderChain(POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
 
@@ -479,18 +479,18 @@ Path(result).write_text(outcome)
         headers.add_to_branch(self.side_two.header)
         with SQLiteTransactionCoordinator(path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(path, connection=connection)
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
                 store.connect_validated_block(self.genesis, 0, active_headers)
                 store.connect_validated_block(self.old_one, 1, active_headers)
             with coordinator.transaction() as connection:
-                store = UTXOStore(path, connection=connection)
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
                 tip = store.reorganize_to_best(
                     headers,
                     {self.side_one.header.hash: self.side_one,
                      self.side_two.header.hash: self.side_two},
                 )
                 self.assertEqual(tip, (2, self.side_two.header.hash))
-        reopened = UTXOStore(path)
+        reopened = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (2, self.side_two.header.hash))
 
     def test_outer_rollback_reverts_entire_coordinated_reorganization(self):
@@ -503,12 +503,12 @@ Path(result).write_text(outcome)
         headers.add_to_branch(self.side_two.header)
         with SQLiteTransactionCoordinator(path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(path, connection=connection)
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
                 store.connect_validated_block(self.genesis, 0, active_headers)
                 store.connect_validated_block(self.old_one, 1, active_headers)
             with self.assertRaisesRegex(RuntimeError, "abort coordinated reorg"):
                 with coordinator.transaction() as connection:
-                    store = UTXOStore(path, connection=connection)
+                    store = UTXOStore(path, connection=connection, _allow_standalone=True)
                     store.reorganize_to_best(
                         headers,
                         {self.side_one.header.hash: self.side_one,
@@ -516,7 +516,7 @@ Path(result).write_text(outcome)
                     )
                     self.assertEqual(store.tip(), (2, self.side_two.header.hash))
                     raise RuntimeError("abort coordinated reorg")
-        reopened = UTXOStore(path)
+        reopened = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (1, self.old_one.header.hash))
 
     def test_disconnect_tip_uses_coordinator_outer_transaction(self):
@@ -525,16 +525,16 @@ Path(result).write_text(outcome)
         active_headers.add(self.old_one.header)
         with SQLiteTransactionCoordinator(path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(path, connection=connection)
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
                 store.connect_validated_block(self.genesis, 0, active_headers)
                 store.connect_validated_block(self.old_one, 1, active_headers)
             with coordinator.transaction() as connection:
-                store = UTXOStore(path, connection=connection)
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
                 self.assertEqual(
                     store.disconnect_tip(self.old_one.header.hash),
                     (1, self.old_one.header.hash),
                 )
-        reopened = UTXOStore(path)
+        reopened = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (0, self.genesis.header.hash))
 
 

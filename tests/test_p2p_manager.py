@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import warnings
 import struct
 import unittest
 from unittest.mock import patch
@@ -1152,16 +1154,24 @@ class PeerManagerTests(unittest.IsolatedAsyncioTestCase):
             captured.append(coroutine)
             raise RuntimeError("dial task creation failed")
 
-        with patch("src.blackroot_p2p_manager.asyncio.create_task",
-                   side_effect=fail_create_task):
-            with self.assertRaisesRegex(RuntimeError, "dial task creation failed"):
-                await manager.connect("127.0.0.1", 30303)
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always", RuntimeWarning)
+            with patch(
+                "src.blackroot_p2p_manager.asyncio.create_task",
+                side_effect=fail_create_task,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "dial task creation failed"):
+                    await manager.connect("127.0.0.1", 30303)
+            gc.collect()
 
         self.assertEqual(manager._outbound_reservations, 0)
         self.assertEqual(manager._dial_tasks, set())
         self.assertTrue(manager._outbound_connects_complete.is_set())
         self.assertEqual(len(captured), 1)
         self.assertIsNone(captured[0].cr_frame)
+        self.assertFalse(
+            any("was never awaited" in str(item.message) for item in recorded)
+        )
 
     async def test_cancelled_connect_caller_cancels_dial_and_releases_reservation(self):
         manager = PeerManager(

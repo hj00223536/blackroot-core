@@ -16,6 +16,8 @@ from pathlib import Path
 
 from src.blackroot_transactions import OutPoint, TxOutput
 from src.blackroot_utxo_db import UTXOStore
+from src.blackroot_node_config import TestnetConfig
+from src.blackroot_node_state import PersistentNodeState
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +46,8 @@ def _write_config(path):
     block_hash = _sha256d(header)
     assert int.from_bytes(block_hash, "little") <= POW_LIMIT
     config = {
-        "network_id": "blackroot-local-process-smoke",
+        "network_name": "BLACKROOT Local Process Smoke Test",
+        "network_id": "0000000000000000000000000000000000000000000000000000000000000001",
         "message_magic": "b2a1c3d4",
         "protocol_version": 1,
         "genesis_header": {
@@ -173,10 +176,20 @@ class SeparateProcessNodeSmokeTests(unittest.TestCase):
             data_dir = root / "node-data"
             data_dir.mkdir(mode=0o700)
             database = data_dir / "blackroot-node.sqlite"
+            config = TestnetConfig.from_json_file(config_path)
+            seed_state = PersistentNodeState.open_locked(
+                data_dir,
+                database,
+                config.pow_limit,
+                config.genesis_header,
+                adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=config.database_identity_binding(),
+            )
+            seed_state.close()
 
-            # Simulate a legacy/untrusted bootstrap balance in an otherwise
+            # Simulate an untrusted bootstrap balance in a correctly identity-bound
             # syntactically valid local node database.
-            store = UTXOStore(database)
+            store = UTXOStore(database, _allow_standalone=True)
             store.add_genesis_output(
                 OutPoint(bytes.fromhex("88" * 32), 0),
                 TxOutput(1, b"unverified-bootstrap"),

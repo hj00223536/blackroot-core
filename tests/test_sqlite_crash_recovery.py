@@ -15,7 +15,7 @@ class SQLiteCrashRecoveryTests(unittest.TestCase):
     def test_abrupt_process_exit_rolls_back_uncommitted_chain_state(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "chain.sqlite"
-            store = UTXOStore(database)
+            store = UTXOStore(database, _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(POW_LIMIT, genesis.header)
             store.connect_validated_block(genesis, 0, chain)
@@ -41,7 +41,7 @@ class SQLiteCrashRecoveryTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 73)
 
-            reopened = UTXOStore(database)
+            reopened = UTXOStore(database, _allow_standalone=True)
             self.assertEqual(reopened.tip(), expected_tip)
             self.assertEqual(reopened.active_block_headers(), expected_headers)
             with reopened._connection_scope() as db:

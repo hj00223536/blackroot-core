@@ -67,16 +67,34 @@ class PersistentNodeState:
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
         _data_directory_lock: DataDirectoryLock | None = None,
+        _database_identity_binding=None,
+        _allow_legacy_standalone: bool = False,
     ) -> None:
+        if not isinstance(_allow_legacy_standalone, bool):
+            raise TypeError("_allow_legacy_standalone must be a bool")
         if not isinstance(require_authenticated_bootstrap, bool):
             raise TypeError("require_authenticated_bootstrap must be a bool")
         self.require_authenticated_bootstrap = require_authenticated_bootstrap
         if _data_directory_lock is not None and not _data_directory_lock.is_held:
             raise RuntimeError("provided data-directory lock is not held")
+        if database_path is not None:
+            if _data_directory_lock is None:
+                raise RuntimeError(
+                    "coordinated node state requires a held data-directory lock; use open_locked"
+                )
+            if _database_identity_binding is None:
+                raise ValueError(
+                    "coordinated node state requires an explicit database identity binding"
+                )
         self._data_directory_lock = _data_directory_lock
         self._coordinator: SQLiteTransactionCoordinator | None = None
+        if database_path is None and not _allow_legacy_standalone:
+            raise RuntimeError(
+                "legacy standalone multi-file node state is disabled by default; "
+                "use open_locked for node operation or explicitly opt in for offline compatibility"
+            )
         if database_path is not None:
-            coordinator = SQLiteTransactionCoordinator(database_path)
+            coordinator = SQLiteTransactionCoordinator(database_path, identity_binding=_database_identity_binding, data_directory_lock=_data_directory_lock)
             coordinator.__enter__()
             self._coordinator = coordinator
             try:
@@ -106,9 +124,12 @@ class PersistentNodeState:
         self.headers = PersistentHeaderStore(
             header_path, pow_limit, genesis,
             adjusted_time_provider=adjusted_time_provider,
+            _allow_standalone=True,
         )
-        self.utxos = UTXOStore(utxo_path)
-        self.recovery_journal = NodeRecoveryJournal(journal_path)
+        self.utxos = UTXOStore(utxo_path, _allow_standalone=True)
+        self.recovery_journal = NodeRecoveryJournal(
+            journal_path, _allow_standalone=True
+        )
         self.utxos.verify_integrity(
             require_authenticated_bootstrap=self.require_authenticated_bootstrap
         )
@@ -137,6 +158,7 @@ class PersistentNodeState:
         *,
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
+        identity_binding=None,
     ) -> "PersistentNodeState":
         """Open coordinated node state while holding its data-directory lock.
 
@@ -197,6 +219,8 @@ class PersistentNodeState:
                     raise RuntimeError(
                         f"SQLite database path must not have hard-link aliases: {candidate.name}"
                     )
+            if identity_binding is None:
+                raise ValueError("open_locked requires an explicit database identity binding")
             return cls(
                 database,
                 database,
@@ -206,6 +230,7 @@ class PersistentNodeState:
                 adjusted_time_provider=adjusted_time_provider,
                 require_authenticated_bootstrap=require_authenticated_bootstrap,
                 _data_directory_lock=lock,
+                _database_identity_binding=identity_binding,
             )
         except BaseException:
             lock.release()
@@ -214,15 +239,24 @@ class PersistentNodeState:
     @classmethod
     def open_coordinated(
         cls, database_path: str | Path, pow_limit: int, genesis: BlockHeader, *,
+        data_dir: str | Path,
+        identity_binding,
         adjusted_time_provider: Callable[[], int] | None = None,
         require_authenticated_bootstrap: bool = False,
     ) -> "PersistentNodeState":
-        """Open all persistent stores on one node-owned SQLite connection."""
-        return cls(
-            database_path, database_path, pow_limit, genesis,
-            database_path=database_path,
+        """Open coordinated state only through the locked identity-bound lifecycle.
+
+        Kept as a compatibility name; it deliberately delegates to open_locked
+        so callers cannot bypass process ownership or database identity checks.
+        """
+        return cls.open_locked(
+            data_dir,
+            database_path,
+            pow_limit,
+            genesis,
             adjusted_time_provider=adjusted_time_provider,
             require_authenticated_bootstrap=require_authenticated_bootstrap,
+            identity_binding=identity_binding,
         )
 
     def close(self) -> None:

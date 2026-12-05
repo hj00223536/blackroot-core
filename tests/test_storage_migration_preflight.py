@@ -28,6 +28,8 @@ from src.blackroot_blocks import Block, COINBASE_INDEX, ZERO_TXID
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_consensus import block_subsidy, block_work, check_proof_of_work, decode_compact_target
 from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 
 from src.blackroot_storage_migration import (
     create_consistent_sqlite_snapshot,
@@ -40,6 +42,33 @@ from src.blackroot_storage_migration import (
 )
 
 
+def _identity_binding(genesis, pow_limit):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=bytes.fromhex("42" * 32),
+        message_magic=bytes.fromhex("a1b2c3d4"),
+        protocol_version=2,
+        genesis_hash=genesis.hash,
+        pow_limit=pow_limit,
+    )
+
+
+def _default_identity_binding():
+    genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
+    pow_limit = decode_compact_target(0x207fffff)
+    return _identity_binding(genesis, pow_limit)
+
+
+def _open_locked_state(database, pow_limit, genesis):
+    database = Path(database)
+    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    database.parent.chmod(0o700)
+    return PersistentNodeState.open_coordinated(
+        database, pow_limit, genesis,
+        data_dir=database.parent,
+        identity_binding=_identity_binding(genesis, pow_limit),
+        adjusted_time_provider=lambda: 1_000_000,
+    )
 
 
 def _crash_import_after_copy(header, utxo, journal, destination):
@@ -55,7 +84,8 @@ def _crash_import_after_copy(header, utxo, journal, destination):
 
     with patch.object(migration_module, "_sha256_file", crash_on_first_post_copy_hash):
         import_snapshot_set_to_coordinated_database(
-            header, utxo, journal, destination, batch_size=2
+            header, utxo, journal, destination, batch_size=2,
+            identity_binding=_default_identity_binding(),
         )
 
 
@@ -295,6 +325,11 @@ class SQLiteSnapshotTests(unittest.TestCase):
         before = source.read_bytes()
         report = create_consistent_sqlite_snapshot(source, destination)
         self.assertEqual(report["status"], "snapshot_created")
+        # Snapshot targets are reserved and opened while holding the same
+        # private-directory lock used by node storage writers.
+        lock_path = self.root / ".blackroot-node.lock"
+        self.assertTrue(lock_path.is_file())
+        self.assertEqual(lock_path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(
             report["snapshot_sha256"],
             hashlib.sha256(destination.read_bytes()).hexdigest(),
@@ -305,6 +340,19 @@ class SQLiteSnapshotTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM records").fetchone()[0],
                              "wal-committed")
         writer.close()
+
+    def test_snapshot_rejects_group_or_world_accessible_destination_directory(self):
+        source = self.root / "source-insecure-parent.sqlite"
+        with _managed_sqlite(source) as db:
+            db.execute("CREATE TABLE records(value INTEGER)")
+        insecure_parent = self.root / "insecure-snapshot-parent"
+        insecure_parent.mkdir(mode=0o755)
+        insecure_parent.chmod(0o755)
+        destination = insecure_parent / "snapshot.sqlite"
+        with self.assertRaisesRegex(RuntimeError, "permissions must exclude group and other"):
+            create_consistent_sqlite_snapshot(source, destination)
+        self.assertFalse(destination.exists())
+        self.assertFalse((insecure_parent / ".blackroot-node.lock").exists())
 
     def test_snapshot_refuses_overwrite_and_preserves_existing_file(self):
         source = self.root / "source.sqlite"
@@ -319,7 +367,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
     def test_all_store_snapshots_are_revalidated_and_sources_unchanged(self):
         before = {p: p.read_bytes() for p in (self.header, self.utxo, self.journal)}
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         report = snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, out
         )
@@ -335,7 +384,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_preserves_rows_and_never_modifies_snapshots(self):
         snapshot_dir = self.root / "snapshots-for-import"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -349,6 +399,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         result = import_snapshot_set_to_coordinated_database(
             snapshots["header"], snapshots["utxo"], snapshots["journal"],
             destination, batch_size=2,
+            identity_binding=_default_identity_binding(),
         )
         self.assertEqual(result["status"], "coordinated_staging_database_created")
         self.assertTrue(result["migration_performed"])
@@ -378,7 +429,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_process_interruption_before_manifest_is_rejected_by_strict_validation(self):
         snapshot_dir = self.root / "snapshots-for-crash"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -412,7 +464,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         pow_limit = decode_compact_target(0x207fffff)
         with self.assertRaisesRegex(RuntimeError, "no completed import manifest"):
             validate_coordinated_staging_database(destination, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
 
     def test_real_legacy_stores_snapshot_import_and_reopen_with_active_genesis(self):
         pow_limit = decode_compact_target(0x207fffff)
@@ -435,7 +488,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         utxo_path = self.root / "legacy-utxo.sqlite"
         journal_path = self.root / "legacy-journal.sqlite"
         state = PersistentNodeState(header_path, utxo_path, pow_limit, genesis,
-            recovery_journal_path=journal_path, adjusted_time_provider=lambda: 1_000_000)
+            recovery_journal_path=journal_path, adjusted_time_provider=lambda: 1_000_000,
+            _allow_legacy_standalone=True)
         self.assertEqual(state.connect_best_block(block, 0), 0)
 
         # Build and activate two descendants so the snapshot/import/reopen
@@ -475,7 +529,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         state.close()
 
         snapshots_dir = self.root / "real-store-snapshots"
-        snapshots_dir.mkdir()
+        snapshots_dir.mkdir(mode=0o700)
+        snapshots_dir.chmod(0o700)
         snapshot_clock_calls = []
         snapshot_report = snapshot_legacy_node_databases(
             header_path, utxo_path, journal_path, snapshots_dir,
@@ -492,13 +547,15 @@ class SQLiteSnapshotTests(unittest.TestCase):
             staged,
             batch_size=2,
             adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit),
         )
         self.assertEqual(imported["status"], "coordinated_staging_database_created")
         artifact = inspect_staged_import_artifact(staged)
         self.assertEqual(artifact["status"], "complete_import_manifest_present")
         self.assertFalse(artifact["production_validated"])
         reopened = validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-            require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000)
+            require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(reopened["status"], "coordinated_node_reopen_passed")
         self.assertEqual(reopened["utxo_tip"], (expected_tip[0], expected_tip[1].hex()))
         self.assertEqual(reopened["header_height"], 2)
@@ -507,7 +564,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
         # Prove the imported staging database is operational, not merely
         # readable: connect one further valid block, close, and reopen again.
-        resumed = PersistentNodeState.open_coordinated(staged, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        resumed = _open_locked_state(staged, pow_limit, genesis)
         height = 3
         resumed_coinbase = Transaction(
             1,
@@ -536,7 +593,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         resumed.close()
 
         reopened_again = validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-            require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+            require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(reopened_again["status"], "coordinated_node_reopen_passed")
         self.assertEqual(reopened_again["utxo_tip"], (3, resumed_header.hash.hex()))
         self.assertEqual(reopened_again["header_best_hash"], resumed_header.hash.hex())
@@ -558,7 +616,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             db.commit()
         with self.assertRaisesRegex(RuntimeError, "row counts do not match"):
             validate_coordinated_staging_database(staged, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, verify_manifest_counts=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
         with _managed_sqlite(staged) as db:
             db.execute(
                 "UPDATE blackroot_import_manifest SET row_counts_json=? WHERE singleton=1",
@@ -570,17 +629,18 @@ class SQLiteSnapshotTests(unittest.TestCase):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "node-without-import-marker.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
         with self.assertRaisesRegex(RuntimeError, "no completed import manifest"):
             validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis,
-                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000)
+                require_import_manifest=True, adjusted_time_provider=lambda: 1_000_000,
+                identity_binding=_identity_binding(genesis, pow_limit))
 
     def test_schema_v2_coordinated_reopen_refuses_without_mutating_staging_database(self):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "schema-v2-staging.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
 
         with _managed_sqlite(database) as db:
@@ -606,7 +666,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
             RuntimeError,
             "schema-v2 migration requires a verified reindex from genesis",
         ):
-            validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000)
+            validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
 
         self.assertEqual(snapshot(), before)
         with _managed_sqlite(database) as db:
@@ -621,9 +682,10 @@ class SQLiteSnapshotTests(unittest.TestCase):
         genesis = BlockHeader(1, bytes(32), bytes(32), 1, 0x207fffff, 0)
         pow_limit = decode_compact_target(0x207fffff)
         database = self.root / "node-reopen.sqlite"
-        state = PersistentNodeState.open_coordinated(database, pow_limit, genesis, adjusted_time_provider=lambda: 1_000_000)
+        state = _open_locked_state(database, pow_limit, genesis)
         state.close()
-        report = validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000)
+        report = validate_coordinated_staging_database(database, pow_limit=pow_limit, genesis=genesis, adjusted_time_provider=lambda: 1_000_000,
+            identity_binding=_identity_binding(genesis, pow_limit))
         self.assertEqual(report["status"], "coordinated_node_reopen_passed")
         self.assertTrue(report["coordinated"])
         self.assertEqual(report["header_height"], 0)
@@ -633,7 +695,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_rejects_source_snapshot_changed_during_copy(self):
         snapshot_dir = self.root / "snapshots-source-change"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -659,7 +722,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         with patch.object(migration_module, "_sha256_file", side_effect=changed_hash):
             with self.assertRaisesRegex(RuntimeError, "source snapshot changed"):
                 import_snapshot_set_to_coordinated_database(
-                    *snapshots, destination, batch_size=2
+                    *snapshots, destination, batch_size=2,
+                    identity_binding=_default_identity_binding(),
                 )
 
         self.assertFalse(destination.exists())
@@ -667,7 +731,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_cleans_up_when_later_source_open_fails(self):
         snapshot_dir = self.root / "snapshots-open-failure"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -696,7 +761,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(OSError, "injected second-source"):
                 import_snapshot_set_to_coordinated_database(
-                    *snapshots, destination
+                    *snapshots, destination,
+                    identity_binding=_default_identity_binding(),
                 )
 
         self.assertEqual(len(opened), 1)
@@ -709,7 +775,8 @@ class SQLiteSnapshotTests(unittest.TestCase):
 
     def test_staged_import_refuses_existing_destination_without_overwrite(self):
         snapshot_dir = self.root / "snapshots-existing"
-        snapshot_dir.mkdir()
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
         snapshot_legacy_node_databases(
             self.header, self.utxo, self.journal, snapshot_dir
         )
@@ -718,23 +785,28 @@ class SQLiteSnapshotTests(unittest.TestCase):
         destination = self.root / "keep.sqlite"
         destination.write_bytes(b"keep")
         with self.assertRaises(FileExistsError):
-            import_snapshot_set_to_coordinated_database(*snapshots, destination)
+            import_snapshot_set_to_coordinated_database(
+                *snapshots, destination, identity_binding=_default_identity_binding()
+            )
         self.assertEqual(destination.read_bytes(), b"keep")
 
     def test_snapshot_set_rejects_incorrect_genesis_chainwork(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.header) as db:
             db.execute("UPDATE headers SET chainwork='1' WHERE height=0")
         with self.assertRaisesRegex(RuntimeError, "genesis metadata mismatch during replay"):
             snapshot_legacy_node_databases(
                 self.header, self.utxo, self.journal, out
             )
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertTrue((out / ".blackroot-node.lock").is_file())
 
     def test_snapshot_set_rejects_malformed_genesis_metadata(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.header) as db:
             db.execute(
                 "UPDATE header_metadata SET value='00' WHERE key='genesis_hash'"
@@ -743,11 +815,13 @@ class SQLiteSnapshotTests(unittest.TestCase):
             snapshot_legacy_node_databases(
                 self.header, self.utxo, self.journal, out
             )
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertTrue((out / ".blackroot-node.lock").is_file())
 
     def test_snapshot_set_rejects_active_utxo_block_missing_from_header_store(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         with _managed_sqlite(self.utxo) as db:
             db.execute(
                 "INSERT INTO blocks(height, block_hash, prev_hash, header, tx_count, total_fees) "
@@ -758,11 +832,13 @@ class SQLiteSnapshotTests(unittest.TestCase):
             snapshot_legacy_node_databases(
                 self.header, self.utxo, self.journal, out
             )
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertTrue((out / ".blackroot-node.lock").is_file())
 
     def test_all_store_snapshot_refuses_existing_destination_before_any_copy(self):
         out = self.root / "snapshots"
-        out.mkdir()
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
         existing = out / "blackroot-utxo-snapshot.sqlite"
         existing.write_bytes(b"preserve")
         with self.assertRaises(FileExistsError):
