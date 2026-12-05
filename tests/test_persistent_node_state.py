@@ -126,6 +126,28 @@ class PersistentNodeStateTests(unittest.TestCase):
                 require_authenticated_bootstrap=True,
             )
 
+    def test_coordinated_empty_state_rejects_unauthenticated_bootstrap_by_default(self):
+        database = self.root / "empty-bootstrap-coordinated.sqlite"
+        seed_state = self.coordinated_state(database)
+        seed_state.close()
+        UTXOStore(database, _allow_standalone=True).add_genesis_output(
+            OutPoint(bytes.fromhex("68" * 32), 0),
+            TxOutput(1, b"unverified-empty-chain-bootstrap"),
+        )
+        # The default coordinated open must not bypass the strict monetary
+        # gate merely because no persisted block tip exists yet.
+        with self.assertRaisesRegex(
+            RuntimeError, "authenticated bootstrap manifest verification is unavailable"
+        ):
+            PersistentNodeState.open_coordinated(
+                database,
+                POW_LIMIT,
+                self.genesis_block.header,
+                data_dir=self.root,
+                identity_binding=self.database_identity_binding(),
+                adjusted_time_provider=lambda: 1_000_000,
+            )
+
     def test_strict_bootstrap_policy_is_enforced_by_locked_open_and_releases_lock(self):
         data_dir = self.root / "strict-locked"
         data_dir.mkdir(mode=0o700)
