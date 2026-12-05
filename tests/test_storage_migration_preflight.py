@@ -910,6 +910,50 @@ class SQLiteSnapshotTests(unittest.TestCase):
             ).fetchone())
 
 
+    def test_pinning_detects_in_place_source_write_even_if_mtime_is_restored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.sqlite"
+            destination = root / "pinned.sqlite"
+            source.write_bytes(b"A" * 4096)
+            original = source.stat()
+            real_fdopen = os.fdopen
+            mutated = {"done": False}
+
+            class MutatingReader:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return self.stream.__exit__(*args)
+
+                def read(self, size=-1):
+                    chunk = self.stream.read(size)
+                    if chunk and not mutated["done"]:
+                        with source.open("r+b") as writer:
+                            writer.write(b"Z")
+                            writer.flush()
+                            os.fsync(writer.fileno())
+                        os.utime(
+                            source,
+                            ns=(original.st_atime_ns, original.st_mtime_ns),
+                        )
+                        mutated["done"] = True
+                    return chunk
+
+            with patch.object(
+                migration_module.os,
+                "fdopen",
+                side_effect=lambda fd, mode: MutatingReader(real_fdopen(fd, mode)),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "changed while pinning"):
+                    migration_module._pin_source_snapshot(source, destination)
+
+            self.assertTrue(mutated["done"])
+
     def test_import_rejects_symlink_source_path(self):
         snapshot_dir = self.root / "symlink-source-snapshots"
         snapshot_dir.mkdir(mode=0o700)
