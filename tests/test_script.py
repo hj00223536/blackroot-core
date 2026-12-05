@@ -92,11 +92,33 @@ class P2PKHScriptTests(unittest.TestCase):
         )
         self.assertFalse(verify_p2pkh_input(malformed_tx, 0, previous))
 
-    def test_rejects_unsupported_sighash_and_high_s(self):
+    def test_rejects_unsupported_sighash(self):
         tx = self.signed_tx()
         bad_input = TxInput(self.previous, tx.inputs[0].script_sig[:-1] + b"\x02")
         bad = Transaction(1, (bad_input,), tx.outputs)
         self.assertFalse(verify_p2pkh_input(bad, 0, self.previous_output))
+
+    def test_rejects_high_s_signature_even_when_cryptographically_valid(self):
+        tx = self.signed_tx()
+        script_sig = tx.inputs[0].script_sig
+        signature_push_length = script_sig[0]
+        signature_with_type = script_sig[1:1 + signature_push_length]
+        pubkey_push = script_sig[1 + signature_push_length:]
+        r, low_s = utils.decode_dss_signature(signature_with_type[:-1])
+        high_s_der = utils.encode_dss_signature(r, N - low_s)
+        high_s_script_sig = _push(high_s_der + b"\x01") + pubkey_push
+        high_s_tx = Transaction(
+            tx.version,
+            (TxInput(self.previous, high_s_script_sig),),
+            tx.outputs,
+            tx.lock_time,
+        )
+
+        # ECDSA accepts the mathematically equivalent (r, n-s) signature,
+        # but BLACKROOT's strict low-S rule must reject it.
+        self.assertFalse(
+            verify_p2pkh_input(high_s_tx, 0, self.previous_output)
+        )
 
     def test_script_validation_fails_closed_for_unknown_script_type(self):
         tx = self.signed_tx()
