@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -350,7 +351,78 @@ def plan_coordinated_schema_merge(
     }
 
 
+def _pin_source_snapshot(source: Path, destination: Path) -> None:
+    """Copy one source from a pinned descriptor into a private immutable-work copy.
+
+    SQLite later reads only this private copy, never the caller-controlled path.
+    The path is checked against the opened inode both before and after copying.
+    """
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(source, flags)
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(f"source snapshot is not a regular file: {source}")
+        current = os.stat(source, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+            raise RuntimeError(f"source snapshot identity changed before pinning: {source}")
+        with os.fdopen(os.dup(descriptor), "rb") as src, destination.open("xb") as dst:
+            os.chmod(destination, 0o600)
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+        after_fd = os.fstat(descriptor)
+        after_path = os.stat(source, follow_symlinks=False)
+        identity = (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
+        if identity != (after_fd.st_dev, after_fd.st_ino, after_fd.st_size, after_fd.st_mtime_ns):
+            raise RuntimeError(f"source snapshot changed while pinning: {source}")
+        if (after_path.st_dev, after_path.st_ino) != (opened.st_dev, opened.st_ino):
+            raise RuntimeError(f"source snapshot path was replaced while pinning: {source}")
+    finally:
+        os.close(descriptor)
+
+
 def import_snapshot_set_to_coordinated_database(
+    header_snapshot_path: str | Path,
+    utxo_snapshot_path: str | Path,
+    recovery_journal_snapshot_path: str | Path,
+    destination_path: str | Path,
+    *,
+    batch_size: int = 512,
+    adjusted_time_provider=None,
+    identity_binding: DatabaseIdentityBinding | None = None,
+) -> dict:
+    """Import from private copies made through pinned source descriptors."""
+    original = {
+        "header": Path(header_snapshot_path).expanduser().resolve(strict=True),
+        "utxo": Path(utxo_snapshot_path).expanduser().resolve(strict=True),
+        "journal": Path(recovery_journal_snapshot_path).expanduser().resolve(strict=True),
+    }
+    if len({(p.stat().st_dev, p.stat().st_ino) for p in original.values()}) != 3:
+        raise ValueError("source snapshot paths must refer to three distinct files")
+    with tempfile.TemporaryDirectory(prefix="blackroot-pinned-sources-") as private_dir:
+        private = Path(private_dir)
+        os.chmod(private, 0o700)
+        pinned = {}
+        for kind, source in original.items():
+            target = private / f"{kind}.sqlite"
+            _pin_source_snapshot(source, target)
+            pinned[kind] = target
+        return _import_snapshot_set_to_coordinated_database(
+            pinned["header"], pinned["utxo"], pinned["journal"], destination_path,
+            batch_size=batch_size,
+            adjusted_time_provider=adjusted_time_provider,
+            identity_binding=identity_binding,
+        )
+
+
+def _import_snapshot_set_to_coordinated_database(
     header_snapshot_path: str | Path,
     utxo_snapshot_path: str | Path,
     recovery_journal_snapshot_path: str | Path,
