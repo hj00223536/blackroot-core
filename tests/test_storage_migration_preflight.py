@@ -858,8 +858,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertEqual(bad.read_bytes(), b"not sqlite")
 
 
-    @unittest.expectedFailure
-    def test_import_rejects_source_path_inode_swap_between_hash_and_sqlite_open(self):
+    def test_import_uses_pinned_source_when_original_path_is_swapped_after_pin(self):
         snapshot_dir = self.root / "inode-swap-snapshots"
         snapshot_dir.mkdir(mode=0o700)
         snapshot_dir.chmod(0o700)
@@ -881,12 +880,13 @@ class SQLiteSnapshotTests(unittest.TestCase):
         swapped = {"done": False}
 
         def swap_then_open(path):
-            if Path(path) == header and not swapped["done"]:
+            if not swapped["done"]:
+                # The public importer must already have pinned all source
+                # files by the time it opens SQLite. Replace the caller path,
+                # then restore it; SQLite must still read the private copy.
                 os.replace(header, backup)
                 os.replace(replacement, header)
-                connection = real_open(header)
-                # Restore the originally hashed path while SQLite retains its
-                # open handle to the replacement inode.
+                connection = real_open(path)
                 header.unlink()
                 os.replace(backup, header)
                 swapped["done"] = True
@@ -897,14 +897,17 @@ class SQLiteSnapshotTests(unittest.TestCase):
         with patch.object(
             migration_module, "_readonly_connection", side_effect=swap_then_open
         ):
-            with self.assertRaisesRegex(RuntimeError, "source snapshot changed"):
-                import_snapshot_set_to_coordinated_database(
-                    header, utxo, journal, destination,
-                    identity_binding=_default_identity_binding(),
-                )
+            report = import_snapshot_set_to_coordinated_database(
+                header, utxo, journal, destination,
+                identity_binding=_default_identity_binding(),
+            )
 
         self.assertTrue(swapped["done"])
-        self.assertFalse(destination.exists())
+        self.assertEqual(report["status"], "coordinated_staging_database_created")
+        with _managed_sqlite(destination) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM header_metadata WHERE key='inode_swap_marker'"
+            ).fetchone())
 
 
 if __name__ == "__main__":
