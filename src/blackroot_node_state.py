@@ -110,6 +110,17 @@ class PersistentNodeState:
                     self.utxos.verify_integrity(
                         require_authenticated_bootstrap=self.require_authenticated_bootstrap
                     )
+                    # Rebuild monetary history from canonical persisted block
+                    # bodies before the node is considered ready. Persisted fee
+                    # metadata alone is not an independent source of truth.
+                    if self.utxos.tip() is not None:
+                        genesis_node = self.headers.chain.get(0)
+                        if genesis_node is None:
+                            raise RuntimeError("validated header chain is missing genesis")
+                        self.utxos.verify_monetary_integrity(
+                            self.headers.chain,
+                            expected_genesis_hash=genesis_node.hash,
+                        )
                     self._verify_persistent_tip()
                     self.recovery_journal.reconcile(self.utxos.tip())
             except BaseException:
