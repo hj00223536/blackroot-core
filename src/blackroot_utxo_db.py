@@ -1481,10 +1481,11 @@ class UTXOStore:
             ).fetchall()
             if not rows:
                 raise RuntimeError("active-chain replay requires a persisted genesis block")
-            if len(rows) != header_chain.height + 1:
-                raise RuntimeError("persisted active chain length does not match HeaderChain")
-            if bytes(rows[-1][1]) != header_chain.best_hash:
-                raise RuntimeError("persisted active tip does not match HeaderChain best tip")
+            # The active UTXO chain may legitimately lag the best header tip,
+            # and after a header reorg it may remain on a still-valid side branch
+            # until replacement block bodies are connected. Verify each persisted
+            # block against its own node in the validated header DAG below instead
+            # of requiring it to equal the current best-chain path.
 
             from .blackroot_transactions import compact_size
             replay_utxos: dict[OutPoint, TxOutput] = {}
@@ -1510,9 +1511,13 @@ class UTXOStore:
                     raise RuntimeError("active-chain replay found a broken parent link")
                 if len(stored_header) != 80:
                     raise RuntimeError("active-chain replay found a malformed header")
-                selected_header = header_chain.get(height)
-                if selected_header.serialize() != stored_header:
-                    raise RuntimeError("persisted header differs from validated HeaderChain")
+                header_node = header_chain.node(stored_hash)
+                if header_node is None or header_node.height != height:
+                    raise RuntimeError("persisted active block is absent or inconsistent in validated HeaderChain DAG")
+                if header_node.header.serialize() != stored_header:
+                    raise RuntimeError("persisted header differs from validated HeaderChain DAG")
+                if header_node.parent_hash != stored_parent:
+                    raise RuntimeError("persisted active block parent differs from validated HeaderChain DAG")
 
                 tx_rows = db.execute(
                     "SELECT position, txid, raw_transaction FROM block_transactions "
