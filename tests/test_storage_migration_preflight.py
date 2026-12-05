@@ -910,5 +910,27 @@ class SQLiteSnapshotTests(unittest.TestCase):
             ).fetchone())
 
 
+    def test_import_rejects_symlink_source_path(self):
+        snapshot_dir = self.root / "symlink-source-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        symlink = snapshot_dir / "header-link.sqlite"
+        symlink.symlink_to(header)
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        destination = self.root / "must-not-import-symlink.sqlite"
+
+        with self.assertRaises((OSError, RuntimeError, ValueError)):
+            import_snapshot_set_to_coordinated_database(
+                symlink, utxo, journal, destination,
+                identity_binding=_default_identity_binding(),
+            )
+        self.assertFalse(destination.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
