@@ -212,3 +212,33 @@ The missing test-only opt-ins have now been added to:
 A source inspection at the latest branch head confirms each direct standalone constructor in those six modules now explicitly passes `_allow_standalone=True`. The default-deny behavior in production constructors is unchanged.
 
 **Verification status:** a fresh workflow run for the latest correction commit has not yet appeared in the GitHub Actions run listing. Therefore these corrections are not yet certified; rerun and green results on both Python versions remain required. Keep PR #32 draft/unmerged.
+
+
+## Source-level follow-up — 2026-12-06 (PR #32 head `964d8bf919a457461823f97a7b7a88ce030f276a`)
+
+A fresh read-only inspection of the current PR head covered the node-state and standalone-store constructors plus the writable snapshot/migration paths in `src/blackroot_storage_migration.py`.
+
+### Constructor gates observed
+
+- `PersistentNodeState(database_path=...)` rejects a missing held data-directory lock and missing identity binding before constructing the coordinator.
+- The legacy multi-file constructor is disabled unless the explicit private `_allow_legacy_standalone=True` compatibility opt-in is supplied.
+- `UTXOStore`, `PersistentHeaderStore`, and `NodeRecoveryJournal` reject construction without an injected coordinator connection unless their explicit private `_allow_standalone=True` opt-in is supplied.
+- The production CLI module and runtime module do not directly instantiate these low-level stores; the normal state lifecycle remains routed through the locked node-state entrypoint.
+
+These are fail-closed defaults, but Python underscore-prefixed arguments are not a security boundary against arbitrary in-process code. Keep the compatibility constructors classified as offline/test-only and ensure production packaging/entrypoints cannot invoke them.
+
+### Writable migration/snapshot paths observed
+
+- The coordinated legacy-store importer acquires a destination `DataDirectoryLock` before reserving the target with `O_CREAT|O_EXCL`, writes the identity record in the initial transaction, validates integrity/foreign keys, and has failure cleanup for incomplete targets.
+- The single-database snapshot writer acquires the destination directory lock before reserving the output, validates that the output is a regular file owned by the current user with one hard link, reads the source through a read-only SQLite URI, verifies integrity and foreign keys, and removes partial output/sidecars on failure.
+- The legacy three-file snapshot helper first performs source inspection and then creates individual snapshots using the snapshot writer. This preserves separate files; it is not a conversion to a coordinated production database.
+
+### Remaining review questions (not cleared by this source read)
+
+1. Verify source immutability across the full migration window: the coordinated importer computes source file hashes before acquiring the destination lock and then opens the source files read-only. The destination lock protects the destination directory, not the source directories. Independent review should determine whether concurrent source writers can produce a mixed-time migration image and whether source-side locks or post-copy hash/identity revalidation are required.
+2. Review symlink, hard-link, parent-directory, and sidecar race assumptions for every migration entrypoint, not only the single-file snapshot writer.
+3. Confirm that every executable/packaged production entrypoint calls only the locked lifecycle; absence of direct constructor calls in the main CLI/runtime modules is not a complete whole-repository or deployment audit.
+4. Retain adversarial tests for concurrent source mutation, concurrent destination initialization, and byte-for-byte preservation of the main database plus WAL/SHM/rollback-journal files on rejected identity.
+5. Independent security review and deployment threat model remain mandatory.
+
+No production code, network identity, Genesis, consensus, or issuance was changed by this audit. PR #32 remains draft/unmerged. No Mainnet launch is authorized.
