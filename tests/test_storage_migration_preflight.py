@@ -391,6 +391,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertEqual(report["status"], "snapshots_validated")
         self.assertFalse(report["migration_performed"])
         self.assertFalse(report["source_files_modified"])
+        self.assertTrue(report["source_lock_files_created_or_updated"])
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assertEqual(report["snapshot_preflight"]["status"], "snapshot_set_consistent")
         self.assertEqual(len(list(out.glob("*.sqlite"))), 3)
