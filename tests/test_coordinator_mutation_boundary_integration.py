@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +23,7 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                             OutPoint(bytes.fromhex("11" * 32), 0),
                             TxOutput(100, b"bootstrap"),
                         )
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 tables = db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' "
                     "AND name NOT LIKE 'sqlite_%'"
@@ -66,7 +67,7 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                             path, connection=connection, _allow_standalone=True
                         )
                         store.apply(tx)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db:
                 tables = db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' "
                     "AND name NOT LIKE 'sqlite_%'"
