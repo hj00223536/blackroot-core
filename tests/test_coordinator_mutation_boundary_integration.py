@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,9 +22,14 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                             OutPoint(bytes.fromhex("11" * 32), 0),
                             TxOutput(100, b"bootstrap"),
                         )
-            with UTXOStore(path, _allow_standalone=True) as reopened:
-                self.assertEqual(reopened.count(), 0)
-                self.assertEqual(reopened.issued_total(), 0)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0], 0)
+                self.assertEqual(
+                    db.execute(
+                        "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
+                    ).fetchone()[0],
+                    "0",
+                )
 
     def test_coordinator_store_rejects_accounting_only_apply(self):
         with tempfile.TemporaryDirectory() as directory:
