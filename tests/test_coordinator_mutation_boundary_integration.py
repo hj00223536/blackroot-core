@@ -46,9 +46,14 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                             path, connection=connection, _allow_standalone=True
                         )
                         store.apply(tx)
-            with UTXOStore(path, _allow_standalone=True) as reopened:
-                self.assertEqual(reopened.count(), 0)
-                self.assertEqual(reopened.issued_total(), 0)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0], 0)
+                self.assertEqual(
+                    db.execute(
+                        "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
+                    ).fetchone()[0],
+                    "0",
+                )
 
 
 if __name__ == "__main__":
