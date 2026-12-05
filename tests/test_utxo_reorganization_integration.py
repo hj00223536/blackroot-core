@@ -537,6 +537,29 @@ Path(result).write_text(outcome)
         reopened = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (0, self.genesis.header.hash))
 
+    def test_coordinator_store_rejects_unchecked_mutation_entry_points(self):
+        path = Path(self.temp.name) / "unchecked-api-boundary.sqlite"
+        with SQLiteTransactionCoordinator(path) as coordinator:
+            with coordinator.transaction() as connection:
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
+
+                with self.assertRaisesRegex(RuntimeError, "direct connect_block is disabled"):
+                    store.connect_block(self.genesis, 0)
+
+                with self.assertRaisesRegex(RuntimeError, "direct reorganize is disabled"):
+                    store.reorganize((), (self.genesis,))
+
+                # The validated path remains available and commits within the
+                # coordinator-owned transaction.
+                self.assertEqual(
+                    store.connect_validated_block(self.genesis, 0, self.headers),
+                    0,
+                )
+
+        reopened = UTXOStore(path, _allow_standalone=True)
+        self.assertEqual(reopened.tip(), (0, self.genesis.header.hash))
+        reopened.verify_integrity()
+
 
 if __name__ == "__main__":
     unittest.main()
