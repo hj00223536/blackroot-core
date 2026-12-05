@@ -377,6 +377,18 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertFalse(destination.exists())
         self.assertFalse((self.root / ".blackroot-node.lock").exists())
 
+    def test_legacy_inspection_rejects_symlink_source_path(self):
+        header_link = self.root / "inspect-header-link.sqlite"
+        try:
+            header_link.symlink_to(self.header)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+
+        with self.assertRaisesRegex(ValueError, "regular non-symlink file"):
+            inspect_legacy_node_databases(
+                header_link, self.utxo, self.journal
+            )
+
     def test_snapshot_rejects_symlinked_legacy_source_before_creating_outputs(self):
         out = self.root / "symlink-source-snapshots"
         out.mkdir(mode=0o700)
