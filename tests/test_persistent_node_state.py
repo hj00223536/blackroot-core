@@ -413,6 +413,32 @@ class PersistentNodeStateTests(unittest.TestCase):
         finally:
             reopened.close()
 
+    def test_reopen_rejects_consistently_tampered_fee_and_actual_issuance(self):
+        state = self.coordinated_state()
+        try:
+            state.connect_best_block(self.genesis_block, 0)
+            candidate = make_block(self.genesis_block.header.hash, 1, 2)
+            state.add_header(candidate.header)
+            state.archive_block_body(candidate)
+            self.assertEqual(state.reorganize_best(), (1, candidate.header.hash))
+        finally:
+            state.close()
+
+        # Keep the cheap integrity relation internally consistent:
+        # actual issuance = coinbase outputs - persisted fees.
+        # Only a replay against the block body can prove that the fee field
+        # itself is wrong (the actual transaction has zero fees).
+        with sqlite3.connect(self.root / "coordinated.sqlite") as db:
+            db.execute(
+                "UPDATE blocks SET total_fees=?, actual_coinbase_issuance_sats=? WHERE height=?",
+                (1, 10 * 100_000_000 - 1, 1),
+            )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "persisted block fee total differs from replay"
+        ):
+            self.coordinated_state()
+
     def test_coordinated_multi_block_reorg_failure_rolls_back_entire_branch_switch(self):
         state = self.coordinated_state()
         try:
