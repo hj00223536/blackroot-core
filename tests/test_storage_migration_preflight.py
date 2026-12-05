@@ -364,6 +364,22 @@ class SQLiteSnapshotTests(unittest.TestCase):
             create_consistent_sqlite_snapshot(source, destination)
         self.assertEqual(destination.read_bytes(), b"keep")
 
+    def test_snapshot_refuses_when_source_data_directory_lock_is_held(self):
+        out = self.root / "snapshots-while-node-running"
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
+        lock = migration_module.DataDirectoryLock(self.root).acquire()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "another BLACKROOT node already holds"):
+                snapshot_legacy_node_databases(
+                    self.header, self.utxo, self.journal, out
+                )
+        finally:
+            lock.release()
+        self.assertFalse((out / "blackroot-header-snapshot.sqlite").exists())
+        self.assertFalse((out / "blackroot-utxo-snapshot.sqlite").exists())
+        self.assertFalse((out / "blackroot-journal-snapshot.sqlite").exists())
+
     def test_all_store_snapshots_are_revalidated_and_sources_unchanged(self):
         before = {p: p.read_bytes() for p in (self.header, self.utxo, self.journal)}
         out = self.root / "snapshots"
