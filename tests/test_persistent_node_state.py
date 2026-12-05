@@ -11,6 +11,7 @@ from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_utxo_db import UTXOStore
 from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_data_dir_lock import DataDirectoryLock
 
 
 BITS = 0x207FFFFF
@@ -179,15 +180,11 @@ class PersistentNodeStateTests(unittest.TestCase):
                 require_authenticated_bootstrap=True,
             )
         # A failed strict open must not strand the exclusive directory lock.
-        reopened = PersistentNodeState.open_locked(
-            data_dir,
-            database,
-            POW_LIMIT,
-            self.genesis_block.header,
-            adjusted_time_provider=lambda: 1_000_000,
-                identity_binding=self.database_identity_binding(),
-        )
-        reopened.close()
+        # The database remains intentionally invalid, so probe lock ownership
+        # directly rather than attempting a second node open.
+        probe_lock = DataDirectoryLock(data_dir).acquire()
+        self.assertTrue(probe_lock.is_held)
+        probe_lock.release()
 
     def test_strict_bootstrap_policy_accepts_empty_coordinated_state(self):
         state = PersistentNodeState.open_coordinated(
