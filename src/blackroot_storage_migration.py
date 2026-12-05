@@ -977,6 +977,14 @@ def snapshot_legacy_node_databases(
     The destination directory must already exist and none of the three output
     names may exist. If any step fails, only snapshots created by this call
     are removed.
+
+    Acquiring the canonical source-directory locks creates or updates the
+    persistent .blackroot-node.lock file in each source directory. Source
+    directories must satisfy DataDirectoryLock private ownership/permission
+    requirements. source_files_modified refers only to the three source
+    SQLite database files; it does not mean the containing directories are
+    untouched. Advisory locks coordinate only cooperating BLACKROOT processes
+    and cannot stop legacy or external writers that ignore them.
     """
     sources = {
         "header": Path(header_path).expanduser().resolve(strict=True),
@@ -1031,6 +1039,7 @@ def snapshot_legacy_node_databases(
                 "status": "snapshots_validated",
                 "migration_performed": False,
                 "source_files_modified": False,
+                "source_lock_files_created_or_updated": True,
                 "source_quiescence": "source_data_directory_locks_held",
                 "source_preflight": source_report,
                 "snapshots": reports,
