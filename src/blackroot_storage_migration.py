@@ -379,8 +379,15 @@ def _pin_source_snapshot(source: Path, destination: Path) -> None:
             os.fsync(dst.fileno())
         after_fd = os.fstat(descriptor)
         after_path = os.stat(source, follow_symlinks=False)
-        identity = (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns)
-        if identity != (after_fd.st_dev, after_fd.st_ino, after_fd.st_size, after_fd.st_mtime_ns):
+        identity = (
+            opened.st_dev, opened.st_ino, opened.st_size,
+            opened.st_mtime_ns, opened.st_ctime_ns,
+        )
+        after_identity = (
+            after_fd.st_dev, after_fd.st_ino, after_fd.st_size,
+            after_fd.st_mtime_ns, after_fd.st_ctime_ns,
+        )
+        if identity != after_identity:
             raise RuntimeError(f"source snapshot changed while pinning: {source}")
         if (after_path.st_dev, after_path.st_ino) != (opened.st_dev, opened.st_ino):
             raise RuntimeError(f"source snapshot path was replaced while pinning: {source}")
