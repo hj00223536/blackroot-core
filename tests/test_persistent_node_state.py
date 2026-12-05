@@ -446,16 +446,19 @@ class PersistentNodeStateTests(unittest.TestCase):
                 state.add_header(block.header)
                 state.archive_block_body(block)
 
-            original_reorganize = state.utxos.reorganize
+            original_reorganize = state.utxos._reorganize_unchecked
 
             def fail_after_full_utxo_switch(disconnect_hashes, connect_blocks, **kwargs):
                 result = original_reorganize(disconnect_hashes, connect_blocks, **kwargs)
                 raise RuntimeError("injected failure after replacement branch writes")
 
-            state.utxos.reorganize = fail_after_full_utxo_switch
+            # The coordinator's validated reorg path deliberately bypasses the
+            # public offline-only reorganize() guard and reaches this internal
+            # mutation primitive. Inject the fault at the actual write boundary.
+            state.utxos._reorganize_unchecked = fail_after_full_utxo_switch
             with self.assertRaisesRegex(RuntimeError, "after replacement branch writes"):
                 state.reorganize_best()
-            state.utxos.reorganize = original_reorganize
+            state.utxos._reorganize_unchecked = original_reorganize
 
             self.assertEqual(state.utxos.tip(), original_tip)
             self.assertEqual(state.utxos.count(), original_count)
