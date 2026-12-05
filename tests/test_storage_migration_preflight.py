@@ -950,7 +950,9 @@ class SQLiteSnapshotTests(unittest.TestCase):
                 side_effect=lambda fd, mode: MutatingReader(real_fdopen(fd, mode)),
             ):
                 with self.assertRaisesRegex(RuntimeError, "changed while pinning"):
-                    migration_module._pin_source_snapshot(source, destination)
+                    migration_module._pin_source_snapshot(
+                        source, destination, (original.st_dev, original.st_ino)
+                    )
 
             self.assertTrue(mutated["done"])
 
@@ -973,6 +975,49 @@ class SQLiteSnapshotTests(unittest.TestCase):
                 symlink, utxo, journal, destination,
                 identity_binding=_default_identity_binding(),
             )
+        self.assertFalse(destination.exists())
+
+
+    def test_import_rejects_source_replaced_after_initial_identity_check(self):
+        snapshot_dir = self.root / "preflight-inode-race-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        replacement = snapshot_dir / "replacement-header.sqlite"
+        backup = snapshot_dir / "original-header.sqlite"
+        replacement.write_bytes(header.read_bytes())
+        real_pin = migration_module._pin_source_snapshot
+        swapped = {"done": False}
+
+        def replace_before_open(source, destination, expected_identity):
+            if source == header and not swapped["done"]:
+                os.replace(header, backup)
+                os.replace(replacement, header)
+                swapped["done"] = True
+            return real_pin(source, destination, expected_identity)
+
+        destination = self.root / "preflight-race-must-not-import.sqlite"
+        try:
+            with patch.object(
+                migration_module, "_pin_source_snapshot",
+                side_effect=replace_before_open,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "identity changed before pinning"):
+                    import_snapshot_set_to_coordinated_database(
+                        header, utxo, journal, destination,
+                        identity_binding=_default_identity_binding(),
+                    )
+        finally:
+            if backup.exists():
+                header.unlink(missing_ok=True)
+                os.replace(backup, header)
+
+        self.assertTrue(swapped["done"])
         self.assertFalse(destination.exists())
 
 
