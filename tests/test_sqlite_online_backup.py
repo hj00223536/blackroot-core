@@ -27,7 +27,7 @@ class SQLiteBackupRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source_path = Path(directory) / 'source.sqlite'
             backup_path = Path(directory) / 'backup.sqlite'
-            source = UTXOStore(source_path)
+            source = UTXOStore(source_path, _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(POW_LIMIT, genesis.header)
             source.store_block_body(genesis)
@@ -41,7 +41,7 @@ class SQLiteBackupRecoveryTests(unittest.TestCase):
             with managed_sqlite(sqlite3.connect(source_path)) as source_db:
                 with managed_sqlite(sqlite3.connect(backup_path)) as backup_db:
                     source_db.backup(backup_db)
-            restored = UTXOStore(backup_path)
+            restored = UTXOStore(backup_path, _allow_standalone=True)
             self.assertEqual(restored.tip(), expected_tip)
             self.assertEqual(restored.active_block_headers(), expected_headers)
             with managed_sqlite(restored._connect()) as db:
@@ -110,7 +110,7 @@ class SQLiteBackupRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source_path = Path(directory) / 'source.sqlite'
             backup_path = Path(directory) / 'backup.sqlite'
-            source = UTXOStore(source_path)
+            source = UTXOStore(source_path, _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 2)
             chain = HeaderChain(POW_LIMIT, genesis.header)
             source.store_block_body(genesis)
@@ -145,7 +145,7 @@ class SQLiteBackupRecoveryTests(unittest.TestCase):
                 )
                 backup_db.commit()
 
-            damaged_restore = UTXOStore(backup_path)
+            damaged_restore = UTXOStore(backup_path, _allow_standalone=True)
             with self.assertRaisesRegex(RuntimeError, 'archived block body header hash does not match archive key'):
                 damaged_restore.verify_integrity()
 

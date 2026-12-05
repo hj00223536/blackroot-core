@@ -28,6 +28,13 @@ def _managed_sqlite(path):
         connection.close()
 
 class UTXOStoreTests(unittest.TestCase):
+    def test_standalone_constructor_is_disabled_before_database_creation(self):
+        fresh_path = Path(self.tempdir.name) / "disabled-standalone.sqlite"
+        self.assertFalse(fresh_path.exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone UTXOStore initialization is disabled"):
+            UTXOStore(fresh_path)
+        self.assertFalse(fresh_path.exists())
+
     def test_partial_coinbase_claim_records_actual_issuance_not_budget(self):
         from src.blackroot_blocks import Block, COINBASE_INDEX
         from src.blackroot_chain import BlockHeader
@@ -62,7 +69,7 @@ class UTXOStoreTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
         self.db_path = Path(self.tempdir.name) / "utxos.sqlite"
-        self.store = UTXOStore(self.db_path)
+        self.store = UTXOStore(self.db_path, _allow_standalone=True)
         self.funding = OutPoint(bytes.fromhex("31" * 32), 0)
         self.store.add_genesis_output(self.funding, TxOutput(900, b"funding-script"))
 
@@ -196,7 +203,7 @@ from pathlib import Path
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput
 from src.blackroot_utxo_db import UTXOStore
 database, ready, release, writer = sys.argv[1:]
-store = UTXOStore(database)
+store = UTXOStore(database, _allow_standalone=True)
 Path(ready).write_text("ready")
 deadline = time.monotonic() + 10
 while not Path(release).exists():
@@ -233,7 +240,7 @@ store.apply(tx)
                     process.wait(timeout=5)
 
         self.assertEqual(sorted(results), [0, 1])
-        reopened = UTXOStore(self.db_path)
+        reopened = UTXOStore(self.db_path, _allow_standalone=True)
         self.assertIsNone(reopened.get(self.funding))
         self.assertEqual(reopened.count(), 1)
         outputs = [
@@ -282,7 +289,7 @@ store.apply(tx)
             ).fetchone()
         self.assertEqual(row, (1_234,))
 
-        reopened = UTXOStore(self.db_path)
+        reopened = UTXOStore(self.db_path, _allow_standalone=True)
         with _managed_sqlite(self.db_path) as db:
             self.assertEqual(
                 db.execute(
@@ -347,7 +354,7 @@ store.apply(tx)
         self.assertEqual(row, (None,))
 
     def test_persists_output_across_instances(self):
-        reopened = UTXOStore(self.db_path)
+        reopened = UTXOStore(self.db_path, _allow_standalone=True)
         self.assertEqual(reopened.get(self.funding), TxOutput(900, b"funding-script"))
         self.assertEqual(reopened.count(), 1)
 
@@ -358,7 +365,7 @@ store.apply(tx)
                 "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
             ).fetchone()[0]
 
-        reopened = UTXOStore(self.db_path)
+        reopened = UTXOStore(self.db_path, _allow_standalone=True)
         reopened.verify_integrity()
         self.assertEqual(reopened.get(self.funding), TxOutput(900, b"funding-script"))
         self.assertEqual(reopened.count(), 1)
@@ -436,7 +443,7 @@ store.apply(tx)
         self.assertEqual(self.store.apply(tx), 100)
         self.assertIsNone(self.store.get(self.funding))
 
-        reopened = UTXOStore(self.db_path)
+        reopened = UTXOStore(self.db_path, _allow_standalone=True)
         self.assertEqual(
             reopened.get(OutPoint(tx.txid, 0)),
             TxOutput(800, b"recipient-after-spend"),
@@ -453,11 +460,11 @@ store.apply(tx)
         funding = OutPoint(bytes.fromhex("51" * 32), 0)
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertIs(store._external_connection, connection)
                 store.add_genesis_output(funding, TxOutput(700, b"shared"))
                 self.assertEqual(store.get(funding), TxOutput(700, b"shared"))
-        reopened = UTXOStore(shared_path)
+        reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertEqual(reopened.get(funding), TxOutput(700, b"shared"))
 
     def test_coordinator_rolls_back_utxo_schema_and_bootstrap_state_together(self):
@@ -466,7 +473,7 @@ store.apply(tx)
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with self.assertRaisesRegex(ValueError, "abort coordinated setup"):
                 with coordinator.transaction() as connection:
-                    store = UTXOStore(shared_path, connection=connection)
+                    store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                     store.add_genesis_output(funding, TxOutput(701, b"rollback"))
                     raise ValueError("abort coordinated setup")
         # The coordinated first-time setup must roll back the entire schema,
@@ -489,12 +496,12 @@ store.apply(tx)
         tx = Transaction(1, (TxInput(funding),), (TxOutput(650, b"recipient"),))
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 store.add_genesis_output(funding, TxOutput(700, b"funding"))
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertEqual(store.apply(tx), 50)
-        reopened = UTXOStore(shared_path)
+        reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertIsNone(reopened.get(funding))
         self.assertEqual(reopened.get(OutPoint(tx.txid, 0)), TxOutput(650, b"recipient"))
 
@@ -504,14 +511,14 @@ store.apply(tx)
         tx = Transaction(1, (TxInput(funding),), (TxOutput(650, b"recipient"),))
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 store.add_genesis_output(funding, TxOutput(700, b"funding"))
             with self.assertRaisesRegex(RuntimeError, "abort coordinated apply"):
                 with coordinator.transaction() as connection:
-                    store = UTXOStore(shared_path, connection=connection)
+                    store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                     store.apply(tx)
                     raise RuntimeError("abort coordinated apply")
-        reopened = UTXOStore(shared_path)
+        reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertEqual(reopened.get(funding), TxOutput(700, b"funding"))
         self.assertIsNone(reopened.get(OutPoint(tx.txid, 0)))
         reopened.verify_integrity()
@@ -644,7 +651,7 @@ store.apply(tx)
                 (bytes.fromhex("66" * 32), 0, 50, b"legacy"),
             )
         with self.assertRaisesRegex(RuntimeError, "unsafe schema-v1 migration"):
-            UTXOStore(legacy_path)
+            UTXOStore(legacy_path, _allow_standalone=True)
 
 
     def _database_snapshot(self, path):
@@ -673,7 +680,7 @@ store.apply(tx)
             RuntimeError,
             "schema-v2 migration requires a verified reindex from genesis",
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
         self.assertEqual(self._database_snapshot(self.db_path), before)
         with _managed_sqlite(self.db_path) as db:
@@ -699,7 +706,7 @@ store.apply(tx)
             RuntimeError,
             "schema-v3 migration requires a verified reindex from genesis",
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
         self.assertEqual(self._database_snapshot(self.db_path), before)
         with _managed_sqlite(self.db_path) as db:
@@ -719,17 +726,17 @@ store.apply(tx)
         with self.assertRaisesRegex(
             RuntimeError, "schema-v5 migration refuses non-empty state"
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
         self.assertEqual(self._database_snapshot(self.db_path), before)
 
     def test_empty_schema_v5_database_migrates_to_v6(self):
         empty_path = Path(self.tempdir.name) / "empty-v5.sqlite"
-        UTXOStore(empty_path)
+        UTXOStore(empty_path, _allow_standalone=True)
         with _managed_sqlite(empty_path) as db:
             db.execute(
                 "UPDATE metadata SET value='5' WHERE key='schema_version'"
             )
-        migrated = UTXOStore(empty_path)
+        migrated = UTXOStore(empty_path, _allow_standalone=True)
         self.assertEqual(migrated.count(), 0)
         with _managed_sqlite(empty_path) as db:
             self.assertEqual(
@@ -745,7 +752,7 @@ store.apply(tx)
         with self.assertRaisesRegex(
             RuntimeError, "missing bootstrap issuance metadata"
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
     def test_existing_utxo_state_without_schema_version_fails_closed(self):
         with _managed_sqlite(self.db_path) as db:
@@ -754,7 +761,7 @@ store.apply(tx)
         with self.assertRaisesRegex(
             RuntimeError, "existing state but no schema version"
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
         with _managed_sqlite(self.db_path) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0], 1)
@@ -769,7 +776,7 @@ store.apply(tx)
         with self.assertRaisesRegex(
             RuntimeError, "bootstrap issuance metadata is malformed"
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
     def test_unknown_future_schema_rejection_preserves_existing_database(self):
         with _managed_sqlite(self.db_path) as db:
@@ -781,7 +788,7 @@ store.apply(tx)
         with self.assertRaisesRegex(
             RuntimeError, "unsupported UTXO database schema version"
         ):
-            UTXOStore(self.db_path)
+            UTXOStore(self.db_path, _allow_standalone=True)
 
         self.assertEqual(self._database_snapshot(self.db_path), before)
         with _managed_sqlite(self.db_path) as db:
@@ -795,7 +802,7 @@ store.apply(tx)
 
     def test_zero_bootstrap_counter_does_not_create_initialization_marker(self):
         fresh_path = Path(self.tempdir.name) / "fresh-uninitialized.sqlite"
-        UTXOStore(fresh_path)
+        UTXOStore(fresh_path, _allow_standalone=True)
         with _managed_sqlite(fresh_path) as db:
             metadata = dict(db.execute(
                 "SELECT key, value FROM metadata"
@@ -2705,7 +2712,7 @@ store.apply(tx)
 
         block, chain = self._make_replay_genesis()
         replay_path = Path(self.tempdir.name) / "monetary-integrity.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(block, 0, chain)
 
         result = store.verify_monetary_integrity(
@@ -2730,7 +2737,7 @@ store.apply(tx)
 
         block, chain = self._make_replay_genesis()
         replay_path = Path(self.tempdir.name) / "replay.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(block, 0, chain)
 
         result = store.verify_active_chain_replay(
@@ -2771,7 +2778,7 @@ store.apply(tx)
         chain.add(header)
 
         replay_path = Path(self.tempdir.name) / "replay-two-blocks.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(genesis, 0, chain)
         store.connect_validated_block(block_one, 1, chain)
 
@@ -2803,7 +2810,7 @@ store.apply(tx)
             target, genesis.header, allow_unchecked_time_for_tests=True,
         )
         replay_path = Path(self.tempdir.name) / "replay-mature-spend.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(genesis, 0, chain)
 
         private_key = ec.derive_private_key(12345, ec.SECP256K1())
@@ -2925,7 +2932,7 @@ store.apply(tx)
 
         block, chain = self._make_replay_genesis()
         replay_path = Path(self.tempdir.name) / "replay-tamper.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(block, 0, chain)
         with _managed_sqlite(replay_path) as db:
             db.execute(
@@ -2955,7 +2962,7 @@ store.apply(tx)
 
         block, chain = self._make_replay_genesis()
         replay_path = Path(self.tempdir.name) / "replay-orphans.sqlite"
-        store = UTXOStore(replay_path)
+        store = UTXOStore(replay_path, _allow_standalone=True)
         store.connect_validated_block(block, 0, chain)
 
         # sqlite3 connections opened by external tools may not enable foreign

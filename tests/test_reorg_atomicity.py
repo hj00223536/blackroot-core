@@ -44,7 +44,7 @@ def mined_block(height, previous, timestamp, tx=None):
 class ReorganizationAtomicityTests(unittest.TestCase):
     def test_invalid_replacement_after_disconnect_and_valid_connect_rolls_back(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
             old = mined_block(1, genesis.header.hash, 2)
@@ -89,7 +89,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_noncontiguous_persisted_transaction_positions(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(
                 POW_LIMIT, genesis.header,
@@ -135,7 +135,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_unreferenced_undo_spent_record(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(
                 POW_LIMIT, genesis.header,
@@ -184,7 +184,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_persisted_header_tampering(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(
                 POW_LIMIT, genesis.header,
@@ -237,7 +237,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_persisted_transaction_count_tampering(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(
                 POW_LIMIT, genesis.header,
@@ -283,7 +283,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_persisted_transaction_id_index_tampering(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(
                 POW_LIMIT, genesis.header,
@@ -333,7 +333,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
         from src.blackroot_transactions import TxInput
 
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             # Derive the compressed secp256k1 public key with the same
             # maintained cryptography backend used by production verification.
             from cryptography.hazmat.primitives import serialization
@@ -408,7 +408,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
     def test_successful_reorganization_state_survives_store_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "chain.sqlite"
-            store = UTXOStore(database)
+            store = UTXOStore(database, _allow_standalone=True)
             genesis = mined_block(0, ZERO_HASH, 1)
             chain = HeaderChain(POW_LIMIT, genesis.header, adjusted_time_provider=lambda: 1_000_000)
             old = mined_block(1, genesis.header.hash, 2)
@@ -436,7 +436,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
                     "FROM blocks ORDER BY height"
                 ).fetchall()
 
-            reopened = UTXOStore(database)
+            reopened = UTXOStore(database, _allow_standalone=True)
             self.assertEqual(reopened.tip(), expected_tip)
             self.assertEqual(reopened.active_block_headers(), expected_headers)
             with reopened._connection_scope() as db:
@@ -459,7 +459,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
 
     def test_reorganization_rejects_missing_bootstrap_undo_without_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             from cryptography.hazmat.primitives import hashes, serialization
             from cryptography.hazmat.primitives.asymmetric import ec, utils
             from src.blackroot_script import (
@@ -550,7 +550,7 @@ class ReorganizationAtomicityTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as directory:
-            store = UTXOStore(Path(directory) / "chain.sqlite")
+            store = UTXOStore(Path(directory) / "chain.sqlite", _allow_standalone=True)
             private_key = ec.derive_private_key(19, ec.SECP256K1())
             pubkey = private_key.public_key().public_bytes(
                 serialization.Encoding.X962,

@@ -9,6 +9,8 @@ from src.blackroot_consensus import COIN, check_proof_of_work, decode_compact_ta
 from src.blackroot_node_runtime import BlackrootNodeRuntime
 from src.blackroot_node import wait_for_peer_handshake
 from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_utxo_db import UTXOStore
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_manager import PeerManager
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
@@ -41,6 +43,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             root / "headers.sqlite", root / "utxos.sqlite",
             POW_LIMIT, genesis.header,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         manager = PeerManager(
             magic=MAGIC,
@@ -117,6 +120,14 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.state.headers.chain.get(0),
             adjusted_time_provider=lambda: 1_800_000_100,
             require_authenticated_bootstrap=True,
+            identity_binding=DatabaseIdentityBinding(
+                schema_version=UTXOStore.SCHEMA_VERSION,
+                network_id=bytes.fromhex("42" * 32),
+                message_magic=MAGIC,
+                protocol_version=1,
+                genesis_hash=self.state.headers.chain.get(0).hash,
+                pow_limit=POW_LIMIT,
+            ),
         )
         manager = PeerManager(
             magic=MAGIC,
@@ -198,6 +209,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
         state = PersistentNodeState(
             root / "headers.sqlite", root / "utxos.sqlite",
             POW_LIMIT, self.state.headers.chain.get(0),
+            _allow_legacy_standalone=True,
         )
         try:
             with self.assertRaisesRegex(ValueError, "requires the node state's adjusted-time provider"):
@@ -255,6 +267,15 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 genesis_block(), 0, foreign
             )
         self.assertIsNone(self.state.utxos.tip())
+
+    async def test_runtime_sync_store_rejects_foreign_header_chain_for_reorganization(self):
+        from src.blackroot_chain import HeaderChain
+
+        foreign = HeaderChain(POW_LIMIT, self.state.headers.chain.get(0))
+        with self.assertRaisesRegex(ValueError, "not the node state's validated chain"):
+            self.runtime.sync.store.reorganize_to_best(foreign)
+        self.assertIsNone(self.state.utxos.tip())
+        self.assertFalse(self.state.recovery_journal.pending())
 
     async def test_runtime_sync_store_routes_fork_activation_through_node_state(self):
         adapter = self.runtime.sync.store
@@ -365,6 +386,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 POW_LIMIT,
                 genesis,
                 adjusted_time_provider=lambda: 1_800_000_100,
+                _allow_legacy_standalone=True,
             )
             self.addCleanup(reopened.close)
             self.assertEqual(reopened.utxos.tip(), (2, fork_two.header.hash))
@@ -404,6 +426,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             POW_LIMIT,
             genesis,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         self.assertEqual(
             reopened_state.utxos.tip(),
@@ -502,6 +525,7 @@ class BlackrootNodeRuntimeTests(unittest.IsolatedAsyncioTestCase):
             POW_LIMIT,
             genesis,
             adjusted_time_provider=lambda: 1_800_000_100,
+            _allow_legacy_standalone=True,
         )
         remote_manager = PeerManager(
             magic=MAGIC,

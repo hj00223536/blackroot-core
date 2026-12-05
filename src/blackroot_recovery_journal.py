@@ -31,9 +31,17 @@ class NodeRecoveryJournal:
     def __init__(
         self, path: str | Path, *,
         connection: SQLiteTransactionConnection | None = None,
+        _allow_standalone: bool = False,
     ):
         self.path = str(path)
         self._external_connection = connection
+        if not isinstance(_allow_standalone, bool):
+            raise TypeError("_allow_standalone must be a bool")
+        if connection is None and not _allow_standalone:
+            raise RuntimeError(
+                "standalone NodeRecoveryJournal initialization is disabled by default; "
+                "use the locked node database coordinator or explicitly opt in for offline/test use"
+            )
         if connection is not None and not isinstance(connection, SQLiteTransactionConnection):
             raise TypeError("connection must be a SQLiteTransactionConnection")
         if connection is not None and not connection.in_transaction:

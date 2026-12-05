@@ -77,7 +77,7 @@ class PersistentBlockTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "chain.sqlite"
-        self.store = UTXOStore(self.path)
+        self.store = UTXOStore(self.path, _allow_standalone=True)
 
     def test_connect_persists_block_and_utxos(self):
         cb = coinbase(block_subsidy(0), b"\x01\x01")
@@ -86,14 +86,14 @@ class PersistentBlockTests(unittest.TestCase):
         self.assertEqual(self.store.tip(), (0, block.header.hash))
         point = OutPoint(cb.txid, 0)
         self.assertEqual(self.store.get(point), TxOutput(block_subsidy(0), b"miner"))
-        reopened = UTXOStore(self.path)
+        reopened = UTXOStore(self.path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (0, block.header.hash))
         self.assertEqual(reopened.get(point), TxOutput(block_subsidy(0), b"miner"))
 
     def test_block_body_archive_survives_reopen(self):
         block = block_for([coinbase(block_subsidy(0), b"\\x01\\x01")])
         block_hash = self.store.store_block_body(block)
-        reopened = UTXOStore(self.path)
+        reopened = UTXOStore(self.path, _allow_standalone=True)
         self.assertEqual(block_hash, block.header.hash)
         self.assertEqual(reopened.load_block_body(block_hash), block)
 
@@ -201,7 +201,7 @@ class PersistentBlockTests(unittest.TestCase):
                 (coinbase_point.txid, coinbase_point.index),
             ).fetchone()
         self.assertEqual(row, (1, 1))
-        reopened = UTXOStore(self.path)
+        reopened = UTXOStore(self.path, _allow_standalone=True)
         self.assertEqual(reopened.get(coinbase_point), reward_output)
 
         spend = signed_spend(coinbase_point, reward_output, block_subsidy(1) - 100)

@@ -33,7 +33,7 @@ class ValidatedConnectionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.store = UTXOStore(Path(self.tmp.name) / "chain.sqlite")
+        self.store = UTXOStore(Path(self.tmp.name) / "chain.sqlite", _allow_standalone=True)
         self.genesis = mined_block([coinbase(0)], bytes(32), 1)
         self.headers = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
 
@@ -100,7 +100,7 @@ class ValidatedConnectionTests(unittest.TestCase):
 
         path = Path(self.tmp.name) / "connection-lifecycle.sqlite"
         with patch("src.blackroot_utxo_db.sqlite3.connect", side_effect=tracking_connect):
-            store = UTXOStore(path)
+            store = UTXOStore(path, _allow_standalone=True)
             self.assertEqual(store.count(), 0)
             self.assertIsNone(store.tip())
 
@@ -113,19 +113,19 @@ class ValidatedConnectionTests(unittest.TestCase):
         shared_path = Path(self.tmp.name) / "shared.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertEqual(
                     store.connect_validated_block(self.genesis, 0, self.headers), 0
                 )
                 self.assertEqual(store.tip(), (0, self.genesis.header.hash))
-        reopened = UTXOStore(shared_path)
+        reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (0, self.genesis.header.hash))
 
     def test_store_does_not_close_coordinator_owned_connection(self):
         shared_path = Path(self.tmp.name) / "borrowed-connection.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection)
+                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertEqual(store.count(), 0)
                 self.assertIsNone(store.tip())
                 self.assertTrue(coordinator.is_open)
@@ -137,7 +137,7 @@ class ValidatedConnectionTests(unittest.TestCase):
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with self.assertRaisesRegex(RuntimeError, "abort after block connection"):
                 with coordinator.transaction() as connection:
-                    store = UTXOStore(shared_path, connection=connection)
+                    store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                     store.connect_validated_block(self.genesis, 0, self.headers)
                     self.assertEqual(store.tip(), (0, self.genesis.header.hash))
                     raise RuntimeError("abort after block connection")
@@ -151,8 +151,42 @@ class ValidatedConnectionTests(unittest.TestCase):
         shared_path = Path(self.tmp.name) / "no-outer.sqlite"
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with self.assertRaisesRegex(RuntimeError, "active outer transaction"):
-                UTXOStore(shared_path, connection=coordinator.connection)
+                UTXOStore(shared_path, connection=coordinator.connection, _allow_standalone=True)
 
+
+    def test_persistent_connection_always_supplies_complete_utxo_provenance(self):
+        from unittest.mock import patch
+        from src import blackroot_utxo_db
+
+        original_validate = blackroot_utxo_db.validate_block_transactions
+        observed_provenance = []
+
+        def recording_validate(block, parent_utxos, height, parent_provenance=None, median_time_past=None):
+            observed_provenance.append((dict(parent_utxos), parent_provenance))
+            return original_validate(
+                block, parent_utxos, height, parent_provenance, median_time_past
+            )
+
+        with patch(
+            "src.blackroot_utxo_db.validate_block_transactions",
+            side_effect=recording_validate,
+        ):
+            self.store.connect_validated_block(self.genesis, 0, self.headers)
+            child = mined_block([coinbase(1)], self.genesis.header.hash, 2)
+            self.headers.add(child.header)
+            self.store.connect_validated_block(child, 1, self.headers)
+
+        self.assertEqual(len(observed_provenance), 2)
+        for parent_utxos, provenance in observed_provenance:
+            self.assertIsNotNone(provenance)
+            self.assertEqual(set(provenance), set(parent_utxos))
+        self.assertTrue(observed_provenance[1][0])
+        self.assertTrue(all(
+            hasattr(item, "created_height")
+            and hasattr(item, "is_coinbase")
+            and hasattr(item, "created_median_time_past")
+            for item in observed_provenance[1][1].values()
+        ))
 
 if __name__ == "__main__":
     unittest.main()

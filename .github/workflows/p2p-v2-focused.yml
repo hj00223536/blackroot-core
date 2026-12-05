@@ -1,10 +1,9 @@
 name: p2p-v2-focused-tests
 
 on:
-  # Pull requests are the canonical validation path while this branch is under review.
-  # Avoid running the same matrix twice for both the branch push and its open PR.
+  # Validate both canonical mainline PRs and stacked candidate PRs.
   pull_request:
-    branches: [main]
+    branches: [main, feat/locked-database-identity-lifecycle]
   workflow_dispatch:
 
 concurrency:

@@ -487,13 +487,17 @@ class PeerManager:
         self._outbound_connects_complete.clear()
         dial_task: asyncio.Task | None = None
         try:
+            open_coroutine = asyncio.open_connection(host, port)
             dial_coroutine = asyncio.wait_for(
-                asyncio.open_connection(host, port), timeout=self.connect_timeout
+                open_coroutine, timeout=self.connect_timeout
             )
             try:
                 dial_task = asyncio.create_task(dial_coroutine)
             except BaseException:
+                # Closing wait_for() alone does not close the wrapped dial
+                # coroutine because its body has not started yet.
                 dial_coroutine.close()
+                open_coroutine.close()
                 raise
             self._dial_tasks.add(dial_task)
             try:

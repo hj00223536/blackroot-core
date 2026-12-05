@@ -23,6 +23,7 @@ class PersistentHeaderStore:
         self, path: str | Path, pow_limit: int, genesis: BlockHeader, *,
         connection: SQLiteTransactionConnection | None = None,
         adjusted_time_provider: Callable[[], int] | None = None,
+        _allow_standalone: bool = False,
     ):
         if not isinstance(genesis, BlockHeader):
             raise TypeError("genesis must be a BlockHeader")
@@ -34,6 +35,13 @@ class PersistentHeaderStore:
         self.pow_limit = pow_limit
         self.adjusted_time_provider = adjusted_time_provider
         self._external_connection = connection
+        if not isinstance(_allow_standalone, bool):
+            raise TypeError("_allow_standalone must be a bool")
+        if connection is None and not _allow_standalone:
+            raise RuntimeError(
+                "standalone PersistentHeaderStore initialization is disabled by default; "
+                "use the locked node database coordinator or explicitly opt in for offline/test use"
+            )
         if connection is not None and not isinstance(connection, SQLiteTransactionConnection):
             raise TypeError("connection must be a SQLiteTransactionConnection")
         if connection is not None and not connection.in_transaction:

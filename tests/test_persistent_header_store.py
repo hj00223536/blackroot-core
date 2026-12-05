@@ -43,7 +43,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             self.genesis,
             connection=connection,
             adjusted_time_provider=lambda: 1_000_000,
-        )
+        _allow_standalone=True)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -52,6 +52,12 @@ class PersistentHeaderStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_standalone_constructor_is_disabled_before_database_creation(self):
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone PersistentHeaderStore initialization is disabled"):
+            PersistentHeaderStore(self.path, POW_LIMIT, self.genesis)
+        self.assertFalse(self.path.exists())
 
     def test_reopens_and_replays_best_chain_and_side_branches(self):
         store = self.open_store()
@@ -95,7 +101,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_calls.append(1_000_000) or 1_000_000,
-        )
+        _allow_standalone=True)
         main = mine(self.genesis.hash, 2)
         side = mine(self.genesis.hash, 3)
         store.add_to_branch(main)
@@ -107,7 +113,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_calls.append(1_000_000) or 1_000_000,
-        )
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.height, 1)
         self.assertEqual(len(clock_calls), 3)
 
@@ -118,7 +124,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_state["now"],
-        )
+        _allow_standalone=True)
 
         # The existing prototype's default 7,200-second allowance is inclusive.
         boundary = mine(self.genesis.hash, 8_200)
@@ -138,7 +144,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
             POW_LIMIT,
             self.genesis,
             adjusted_time_provider=lambda: clock_state["now"],
-        )
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.height, 1)
         self.assertIsNotNone(reopened.chain.node(boundary.hash))
         self.assertIsNone(reopened.chain.node(beyond.hash))
@@ -154,7 +160,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         store = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        )
+        _allow_standalone=True)
         child = mine(self.genesis.hash, 2)
         store.add_to_branch(child)
         before_chain = store.chain
@@ -200,7 +206,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
     def test_rejects_network_parameter_mismatch(self):
         self.open_store()
         with self.assertRaisesRegex(RuntimeError, "parameters do not match"):
-            PersistentHeaderStore(self.path, POW_LIMIT - 1, self.genesis, adjusted_time_provider=lambda: 1_000_000)
+            PersistentHeaderStore(self.path, POW_LIMIT - 1, self.genesis, adjusted_time_provider=lambda: 1_000_000, _allow_standalone=True)
 
     def test_replay_fails_closed_on_corrupt_chainwork(self):
         self.open_store()
@@ -300,7 +306,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         store = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        )
+        _allow_standalone=True)
         accepted = mine(self.genesis.hash, 2)
         store.add_to_branch(accepted)
         before_nodes = tuple(store.chain.nodes)
@@ -321,7 +327,7 @@ class PersistentHeaderStoreTests(unittest.TestCase):
         reopened = PersistentHeaderStore(
             self.path, POW_LIMIT, self.genesis,
             adjusted_time_provider=clock,
-        )
+        _allow_standalone=True)
         self.assertEqual(reopened.chain.best_hash, before_tip)
         self.assertIsNone(reopened.chain.node(rejected.hash))
 

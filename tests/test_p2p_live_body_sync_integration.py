@@ -57,6 +57,7 @@ class ThreeNodeLiveBlockBodySyncTests(unittest.IsolatedAsyncioTestCase):
                 POW_LIMIT,
                 genesis.header,
                 adjusted_time_provider=lambda: now,
+                _allow_legacy_standalone=True,
             )
             destination_states = [
                 PersistentNodeState(
@@ -65,6 +66,7 @@ class ThreeNodeLiveBlockBodySyncTests(unittest.IsolatedAsyncioTestCase):
                     POW_LIMIT,
                     genesis.header,
                     adjusted_time_provider=lambda: int(time.time()),
+                    _allow_legacy_standalone=True,
                 )
                 for index in (1, 2)
             ]
@@ -196,6 +198,7 @@ class ThreeNodeLiveBlockBodySyncTests(unittest.IsolatedAsyncioTestCase):
                         POW_LIMIT,
                         genesis.header,
                         adjusted_time_provider=lambda: now,
+                        _allow_legacy_standalone=True,
                     )
                     reopened = destination_states[index - 1]
                     self.assertEqual(

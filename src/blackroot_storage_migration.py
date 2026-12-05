@@ -9,8 +9,12 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 from pathlib import Path
 from urllib.parse import quote
+
+from .blackroot_data_dir_lock import DataDirectoryLock
+from .blackroot_database_identity import DatabaseIdentityBinding
 
 
 _REQUIRED_TABLES = {
@@ -354,8 +358,9 @@ def import_snapshot_set_to_coordinated_database(
     *,
     batch_size: int = 512,
     adjusted_time_provider=None,
+    identity_binding: DatabaseIdentityBinding | None = None,
 ) -> dict:
-    """Copy a validated three-snapshot set into a new, exclusive SQLite file.
+    """Copy a validated snapshot set into a locked, identity-bound SQLite file.
 
     This creates a staging database only. It preserves table/index CREATE SQL
     and row values, never overwrites a destination, and never writes sources.
@@ -363,6 +368,8 @@ def import_snapshot_set_to_coordinated_database(
     """
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
+    if not isinstance(identity_binding, DatabaseIdentityBinding):
+        raise TypeError("staged import requires an explicit DatabaseIdentityBinding")
     sources = {
         "header": Path(header_snapshot_path).expanduser().resolve(strict=True),
         "utxo": Path(utxo_snapshot_path).expanduser().resolve(strict=True),
@@ -390,11 +397,14 @@ def import_snapshot_set_to_coordinated_database(
         raise RuntimeError("source schema uses reserved blackroot_import_manifest name")
     source_hashes = {kind: _sha256_file(path) for kind, path in sources.items()}
 
-    descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(descriptor)
+    destination_lock = DataDirectoryLock(parent).acquire()
+    descriptor = None
     target: sqlite3.Connection | None = None
     source_dbs: dict[str, sqlite3.Connection] = {}
     try:
+        descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+        descriptor = None
         # Open incrementally so an exception opening a later source does
         # not orphan earlier read-only connections before assignment completes.
         for kind, source_path in sources.items():
@@ -404,6 +414,14 @@ def import_snapshot_set_to_coordinated_database(
         target.execute("PRAGMA busy_timeout=10000")
         target.execute("PRAGMA synchronous=FULL")
         target.execute("BEGIN IMMEDIATE")
+        target.execute(
+            "CREATE TABLE blackroot_database_identity "
+            "(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID"
+        )
+        target.executemany(
+            "INSERT INTO blackroot_database_identity(key, value) VALUES(?, ?)",
+            identity_binding.to_metadata().items(),
+        )
 
         for item in plan["objects"]:
             if item["type"] == "table":
@@ -515,6 +533,8 @@ def import_snapshot_set_to_coordinated_database(
             ],
         }
     except BaseException:
+        if descriptor is not None:
+            os.close(descriptor)
         for source in source_dbs.values():
             source.close()
         if target is not None:
@@ -532,6 +552,8 @@ def import_snapshot_set_to_coordinated_database(
             except FileNotFoundError:
                 pass
         raise
+    finally:
+        destination_lock.release()
 
 
 def inspect_staged_import_artifact(database_path: str | Path) -> dict:
@@ -633,8 +655,9 @@ def validate_coordinated_staging_database(
     require_import_manifest: bool = False,
     verify_manifest_counts: bool = False,
     adjusted_time_provider=None,
+    identity_binding=None,
 ) -> dict:
-    """Reopen a staged DB through the real coordinated node stores.
+    """Reopen a staged DB through the locked, identity-bound node lifecycle.
 
     The caller must supply the expected network parameters from a trusted
     configuration. This function never creates or changes network parameters
@@ -651,6 +674,8 @@ def validate_coordinated_staging_database(
 
     if verify_manifest_counts and not require_import_manifest:
         raise ValueError("verify_manifest_counts requires require_import_manifest=True")
+    if identity_binding is None:
+        raise ValueError("staging validation requires an explicit trusted database identity binding")
 
     if require_import_manifest:
         manifest_db = _readonly_connection(path)
@@ -690,7 +715,7 @@ def validate_coordinated_staging_database(
                 row[0] for row in manifest_db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' "
                     "AND name NOT LIKE 'sqlite_%' "
-                    "AND name != 'blackroot_import_manifest'"
+                    "AND name NOT IN ('blackroot_import_manifest', 'blackroot_database_identity')"
                 )
             }
             if set(counts) != actual_tables:
@@ -713,6 +738,8 @@ def validate_coordinated_staging_database(
 
     state = PersistentNodeState.open_coordinated(
         path, pow_limit, genesis,
+        data_dir=path.parent,
+        identity_binding=identity_binding,
         adjusted_time_provider=adjusted_time_provider,
     )
     try:
@@ -766,9 +793,13 @@ def create_consistent_sqlite_snapshot(
 
     source_db = None
     snapshot_db = None
+    destination_lock = None
     created = False
     try:
-        # O_EXCL closes the check-then-create race and reserves only a new path.
+        # Pin and lock the private destination directory before reserving the
+        # path. This prevents a concurrent BLACKROOT writer from racing the
+        # SQLite open or replacing the reserved name between O_EXCL and use.
+        destination_lock = DataDirectoryLock(parent).acquire()
         descriptor = os.open(
             destination,
             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
@@ -776,6 +807,11 @@ def create_consistent_sqlite_snapshot(
         )
         os.close(descriptor)
         created = True
+        destination_stat = destination.lstat()
+        if not stat.S_ISREG(destination_stat.st_mode):
+            raise RuntimeError("snapshot destination must be a regular non-symlink file")
+        if destination_stat.st_uid != os.getuid() or destination_stat.st_nlink != 1:
+            raise RuntimeError("snapshot destination must be owned by the current user and have no hard links")
 
         source_uri = f"file:{quote(str(source), safe='/')}?mode=ro"
         source_db = sqlite3.connect(source_uri, uri=True, timeout=10.0)
@@ -831,6 +867,8 @@ def create_consistent_sqlite_snapshot(
             snapshot_db.close()
         if source_db is not None:
             source_db.close()
+        if destination_lock is not None:
+            destination_lock.release()
 
 
 def snapshot_legacy_node_databases(
