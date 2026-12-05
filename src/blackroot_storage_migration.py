@@ -351,7 +351,9 @@ def plan_coordinated_schema_merge(
     }
 
 
-def _pin_source_snapshot(source: Path, destination: Path) -> None:
+def _pin_source_snapshot(
+    source: Path, destination: Path, expected_identity: tuple[int, int]
+) -> None:
     """Copy one source from a pinned descriptor into a private immutable-work copy.
 
     SQLite later reads only this private copy, never the caller-controlled path.
@@ -366,7 +368,10 @@ def _pin_source_snapshot(source: Path, destination: Path) -> None:
         if not stat.S_ISREG(opened.st_mode):
             raise ValueError(f"source snapshot is not a regular file: {source}")
         current = os.stat(source, follow_symlinks=False)
-        if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+        opened_identity = (opened.st_dev, opened.st_ino)
+        if opened_identity != expected_identity:
+            raise RuntimeError(f"source snapshot identity changed before pinning: {source}")
+        if (current.st_dev, current.st_ino) != opened_identity:
             raise RuntimeError(f"source snapshot identity changed before pinning: {source}")
         with os.fdopen(os.dup(descriptor), "rb") as src, destination.open("xb") as dst:
             os.chmod(destination, 0o600)
@@ -427,7 +432,8 @@ def import_snapshot_set_to_coordinated_database(
         pinned = {}
         for kind, source in original.items():
             target = private / f"{kind}.sqlite"
-            _pin_source_snapshot(source, target)
+            expected = source_stats[kind]
+            _pin_source_snapshot(source, target, (expected.st_dev, expected.st_ino))
             pinned[kind] = target
         return _import_snapshot_set_to_coordinated_database(
             pinned["header"], pinned["utxo"], pinned["journal"], destination_path,
