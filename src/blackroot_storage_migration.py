@@ -208,14 +208,21 @@ def inspect_legacy_node_databases(
     recovery_journal_path: str | Path,
 ) -> dict:
     """Inspect legacy files without changing them; reject aliases and unsafe inputs."""
+    # Keep the final path component intact so lstat can reject symlinks
+    # instead of silently inspecting their targets.
     supplied = {
-        "header": Path(header_path).expanduser().resolve(strict=True),
-        "utxo": Path(utxo_path).expanduser().resolve(strict=True),
-        "journal": Path(recovery_journal_path).expanduser().resolve(strict=True),
+        "header": Path(header_path).expanduser().absolute(),
+        "utxo": Path(utxo_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_path).expanduser().absolute(),
     }
+    identities = {}
     for kind, path in supplied.items():
-        if not path.is_file():
-            raise ValueError(f"{kind} database path is not a regular file: {path}")
+        source_stat = path.lstat()
+        if not stat.S_ISREG(source_stat.st_mode):
+            raise ValueError(
+                f"{kind} database path must be a regular non-symlink file: {path}"
+            )
+        identities[kind] = (source_stat.st_dev, source_stat.st_ino)
 
     items = list(supplied.items())
     for index, (name, path) in enumerate(items):
@@ -224,6 +231,16 @@ def inspect_legacy_node_databases(
                 raise ValueError(
                     f"{name} and {other_name} source paths refer to the same file"
                 )
+
+    # Recheck each directory entry immediately before opening it for
+    # inspection; this detects path replacement during the alias checks.
+    for kind, path in supplied.items():
+        current = path.lstat()
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or (current.st_dev, current.st_ino) != identities[kind]
+        ):
+            raise RuntimeError(f"{kind} database path changed during preflight: {path}")
 
     reports = {
         kind: _inspect_database(path, kind)
