@@ -455,7 +455,7 @@ store.apply(tx)
             ).fetchone()[0]
         self.assertEqual(issued, "900")
 
-    def test_coordinator_owned_connection_initializes_and_commits_bootstrap_state(self):
+    def test_coordinator_owned_connection_rejects_unauthenticated_bootstrap(self):
         shared_path = Path(self.tempdir.name) / "shared.sqlite"
         funding = OutPoint(bytes.fromhex("51" * 32), 0)
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
@@ -466,7 +466,7 @@ store.apply(tx)
                     store.add_genesis_output(funding, TxOutput(700, b"shared"))
                 self.assertIsNone(store.get(funding))
         reopened = UTXOStore(shared_path, _allow_standalone=True)
-        self.assertEqual(reopened.get(funding), TxOutput(700, b"shared"))
+        self.assertIsNone(reopened.get(funding))
 
     def test_coordinator_rolls_back_utxo_schema_and_bootstrap_state_together(self):
         shared_path = Path(self.tempdir.name) / "rollback.sqlite"
