@@ -986,11 +986,20 @@ def snapshot_legacy_node_databases(
     untouched. Advisory locks coordinate only cooperating BLACKROOT processes
     and cannot stop legacy or external writers that ignore them.
     """
+    # Preserve each final path component until lstat has rejected symlinks.
+    # resolve() here would silently turn a caller-supplied symlink into its target.
     sources = {
-        "header": Path(header_path).expanduser().resolve(strict=True),
-        "utxo": Path(utxo_path).expanduser().resolve(strict=True),
-        "journal": Path(recovery_journal_path).expanduser().resolve(strict=True),
+        "header": Path(header_path).expanduser().absolute(),
+        "utxo": Path(utxo_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_path).expanduser().absolute(),
     }
+    source_identities = {}
+    for kind, path in sources.items():
+        source_stat = path.lstat()
+        if not stat.S_ISREG(source_stat.st_mode):
+            raise ValueError(f"{kind} source database must be a regular non-symlink file: {path}")
+        source_identities[kind] = (source_stat.st_dev, source_stat.st_ino)
+
     # Acquire every source directory's canonical node lock before inspection
     # and retain it until all three SQLite backups and cross-store checks finish.
     # A running BLACKROOT writer using the normal locked lifecycle therefore
@@ -1000,6 +1009,16 @@ def snapshot_legacy_node_databases(
     with ExitStack() as source_locks:
         for source_directory in source_directories:
             source_locks.enter_context(DataDirectoryLock(source_directory))
+
+        # Re-check the original directory entries after acquiring locks. This
+        # detects replacement between initial lstat and lock acquisition.
+        for kind, path in sources.items():
+            current = path.lstat()
+            if (
+                not stat.S_ISREG(current.st_mode)
+                or (current.st_dev, current.st_ino) != source_identities[kind]
+            ):
+                raise RuntimeError(f"{kind} source database path changed before snapshot: {path}")
 
         source_report = inspect_legacy_node_databases(
             sources["header"], sources["utxo"], sources["journal"]
