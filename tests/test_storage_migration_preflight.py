@@ -364,6 +364,22 @@ class SQLiteSnapshotTests(unittest.TestCase):
             create_consistent_sqlite_snapshot(source, destination)
         self.assertEqual(destination.read_bytes(), b"keep")
 
+    def test_snapshot_refuses_when_source_data_directory_lock_is_held(self):
+        out = self.root / "snapshots-while-node-running"
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
+        lock = migration_module.DataDirectoryLock(self.root).acquire()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "another BLACKROOT node already holds"):
+                snapshot_legacy_node_databases(
+                    self.header, self.utxo, self.journal, out
+                )
+        finally:
+            lock.release()
+        self.assertFalse((out / "blackroot-header-snapshot.sqlite").exists())
+        self.assertFalse((out / "blackroot-utxo-snapshot.sqlite").exists())
+        self.assertFalse((out / "blackroot-journal-snapshot.sqlite").exists())
+
     def test_all_store_snapshots_are_revalidated_and_sources_unchanged(self):
         before = {p: p.read_bytes() for p in (self.header, self.utxo, self.journal)}
         out = self.root / "snapshots"
@@ -375,6 +391,7 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertEqual(report["status"], "snapshots_validated")
         self.assertFalse(report["migration_performed"])
         self.assertFalse(report["source_files_modified"])
+        self.assertTrue(report["source_lock_files_created_or_updated"])
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assertEqual(report["snapshot_preflight"]["status"], "snapshot_set_consistent")
         self.assertEqual(len(list(out.glob("*.sqlite"))), 3)
@@ -856,6 +873,169 @@ class SQLiteSnapshotTests(unittest.TestCase):
             create_consistent_sqlite_snapshot(bad, destination)
         self.assertFalse(destination.exists())
         self.assertEqual(bad.read_bytes(), b"not sqlite")
+
+
+    def test_import_uses_pinned_source_when_original_path_is_swapped_after_pin(self):
+        snapshot_dir = self.root / "inode-swap-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        replacement = snapshot_dir / "replacement-header.sqlite"
+        backup = snapshot_dir / "original-header.sqlite"
+        replacement.write_bytes(header.read_bytes())
+        with _managed_sqlite(replacement) as db:
+            db.execute(
+                "INSERT INTO header_metadata(key, value) VALUES('inode_swap_marker', 'replacement')"
+            )
+
+        real_open = migration_module._readonly_connection
+        swapped = {"done": False}
+
+        def swap_then_open(path):
+            if not swapped["done"]:
+                # The public importer must already have pinned all source
+                # files by the time it opens SQLite. Replace the caller path,
+                # then restore it; SQLite must still read the private copy.
+                os.replace(header, backup)
+                os.replace(replacement, header)
+                connection = real_open(path)
+                header.unlink()
+                os.replace(backup, header)
+                swapped["done"] = True
+                return connection
+            return real_open(path)
+
+        destination = self.root / "inode-swap-staging.sqlite"
+        with patch.object(
+            migration_module, "_readonly_connection", side_effect=swap_then_open
+        ):
+            report = import_snapshot_set_to_coordinated_database(
+                header, utxo, journal, destination,
+                identity_binding=_default_identity_binding(),
+            )
+
+        self.assertTrue(swapped["done"])
+        self.assertEqual(report["status"], "coordinated_staging_database_created")
+        with _managed_sqlite(destination) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM header_metadata WHERE key='inode_swap_marker'"
+            ).fetchone())
+
+
+    def test_pinning_detects_in_place_source_write_even_if_mtime_is_restored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.sqlite"
+            destination = root / "pinned.sqlite"
+            source.write_bytes(b"A" * 4096)
+            original = source.stat()
+            real_fdopen = os.fdopen
+            mutated = {"done": False}
+
+            class MutatingReader:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return self.stream.__exit__(*args)
+
+                def read(self, size=-1):
+                    chunk = self.stream.read(size)
+                    if chunk and not mutated["done"]:
+                        with source.open("r+b") as writer:
+                            writer.write(b"Z")
+                            writer.flush()
+                            os.fsync(writer.fileno())
+                        os.utime(
+                            source,
+                            ns=(original.st_atime_ns, original.st_mtime_ns),
+                        )
+                        mutated["done"] = True
+                    return chunk
+
+            with patch.object(
+                migration_module.os,
+                "fdopen",
+                side_effect=lambda fd, mode: MutatingReader(real_fdopen(fd, mode)),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "changed while pinning"):
+                    migration_module._pin_source_snapshot(
+                        source, destination, (original.st_dev, original.st_ino)
+                    )
+
+            self.assertTrue(mutated["done"])
+
+    def test_import_rejects_symlink_source_path(self):
+        snapshot_dir = self.root / "symlink-source-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        symlink = snapshot_dir / "header-link.sqlite"
+        symlink.symlink_to(header)
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        destination = self.root / "must-not-import-symlink.sqlite"
+
+        with self.assertRaises((OSError, RuntimeError, ValueError)):
+            import_snapshot_set_to_coordinated_database(
+                symlink, utxo, journal, destination,
+                identity_binding=_default_identity_binding(),
+            )
+        self.assertFalse(destination.exists())
+
+
+    def test_import_rejects_source_replaced_after_initial_identity_check(self):
+        snapshot_dir = self.root / "preflight-inode-race-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        replacement = snapshot_dir / "replacement-header.sqlite"
+        backup = snapshot_dir / "original-header.sqlite"
+        replacement.write_bytes(header.read_bytes())
+        real_pin = migration_module._pin_source_snapshot
+        swapped = {"done": False}
+
+        def replace_before_open(source, destination, expected_identity):
+            if source == header and not swapped["done"]:
+                os.replace(header, backup)
+                os.replace(replacement, header)
+                swapped["done"] = True
+            return real_pin(source, destination, expected_identity)
+
+        destination = self.root / "preflight-race-must-not-import.sqlite"
+        try:
+            with patch.object(
+                migration_module, "_pin_source_snapshot",
+                side_effect=replace_before_open,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "identity changed before pinning"):
+                    import_snapshot_set_to_coordinated_database(
+                        header, utxo, journal, destination,
+                        identity_binding=_default_identity_binding(),
+                    )
+        finally:
+            if backup.exists():
+                header.unlink(missing_ok=True)
+                os.replace(backup, header)
+
+        self.assertTrue(swapped["done"])
+        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":
