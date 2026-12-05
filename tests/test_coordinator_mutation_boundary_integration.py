@@ -23,13 +23,11 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                             TxOutput(100, b"bootstrap"),
                         )
             with sqlite3.connect(path) as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0], 0)
-                self.assertEqual(
-                    db.execute(
-                        "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
-                    ).fetchone()[0],
-                    "0",
-                )
+                tables = db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            self.assertEqual(tables, [])
 
     def test_coordinator_store_rejects_accounting_only_apply(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -47,13 +45,11 @@ class CoordinatorMutationBoundaryIntegrationTests(unittest.TestCase):
                         )
                         store.apply(tx)
             with sqlite3.connect(path) as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM utxos").fetchone()[0], 0)
-                self.assertEqual(
-                    db.execute(
-                        "SELECT value FROM metadata WHERE key='bootstrap_issued_sats'"
-                    ).fetchone()[0],
-                    "0",
-                )
+                tables = db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            self.assertEqual(tables, [])
 
 
 if __name__ == "__main__":
