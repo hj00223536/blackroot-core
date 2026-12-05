@@ -364,6 +364,23 @@ class SQLiteSnapshotTests(unittest.TestCase):
             create_consistent_sqlite_snapshot(source, destination)
         self.assertEqual(destination.read_bytes(), b"keep")
 
+    def test_snapshot_rejects_symlinked_legacy_source_before_creating_outputs(self):
+        out = self.root / "symlink-source-snapshots"
+        out.mkdir(mode=0o700)
+        out.chmod(0o700)
+        header_link = self.root / "headers-link.sqlite"
+        try:
+            header_link.symlink_to(self.header)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+
+        with self.assertRaisesRegex(ValueError, "regular non-symlink file"):
+            snapshot_legacy_node_databases(
+                header_link, self.utxo, self.journal, out
+            )
+        self.assertEqual(list(out.glob("*.sqlite")), [])
+        self.assertFalse((self.root / ".blackroot-node.lock").exists())
+
     def test_snapshot_refuses_when_source_data_directory_lock_is_held(self):
         out = self.root / "snapshots-while-node-running"
         out.mkdir(mode=0o700)
