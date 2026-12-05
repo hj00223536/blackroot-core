@@ -858,5 +858,54 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertEqual(bad.read_bytes(), b"not sqlite")
 
 
+    @unittest.expectedFailure
+    def test_import_rejects_source_path_inode_swap_between_hash_and_sqlite_open(self):
+        snapshot_dir = self.root / "inode-swap-snapshots"
+        snapshot_dir.mkdir(mode=0o700)
+        snapshot_dir.chmod(0o700)
+        snapshot_legacy_node_databases(
+            self.header, self.utxo, self.journal, snapshot_dir
+        )
+        header = snapshot_dir / "blackroot-header-snapshot.sqlite"
+        utxo = snapshot_dir / "blackroot-utxo-snapshot.sqlite"
+        journal = snapshot_dir / "blackroot-journal-snapshot.sqlite"
+        replacement = snapshot_dir / "replacement-header.sqlite"
+        backup = snapshot_dir / "original-header.sqlite"
+        replacement.write_bytes(header.read_bytes())
+        with _managed_sqlite(replacement) as db:
+            db.execute(
+                "INSERT INTO header_metadata(key, value) VALUES('inode_swap_marker', 'replacement')"
+            )
+
+        real_open = migration_module._readonly_connection
+        swapped = {"done": False}
+
+        def swap_then_open(path):
+            if Path(path) == header and not swapped["done"]:
+                os.replace(header, backup)
+                os.replace(replacement, header)
+                connection = real_open(header)
+                # Restore the originally hashed path while SQLite retains its
+                # open handle to the replacement inode.
+                header.unlink()
+                os.replace(backup, header)
+                swapped["done"] = True
+                return connection
+            return real_open(path)
+
+        destination = self.root / "inode-swap-staging.sqlite"
+        with patch.object(
+            migration_module, "_readonly_connection", side_effect=swap_then_open
+        ):
+            with self.assertRaisesRegex(RuntimeError, "source snapshot changed"):
+                import_snapshot_set_to_coordinated_database(
+                    header, utxo, journal, destination,
+                    identity_binding=_default_identity_binding(),
+                )
+
+        self.assertTrue(swapped["done"])
+        self.assertFalse(destination.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
