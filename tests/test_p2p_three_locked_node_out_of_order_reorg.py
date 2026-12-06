@@ -6,6 +6,8 @@ network identity binding. The two receiving nodes use BlackrootNodeRuntime's
 locked-state lifecycle adapter.
 """
 import asyncio
+import multiprocessing
+import signal
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +74,35 @@ def utxo_snapshot(state):
             "SELECT txid, output_index, value, script_pubkey, created_height, "
             "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
         ).fetchall()
+
+
+def _hard_kill_during_reorg_child(data_dir, database_path, genesis, candidate,
+                                  binding, now, mutation_applied):
+    """Child process pauses after UTXO SQL changes, before outer COMMIT."""
+    state = PersistentNodeState.open_locked(
+        data_dir,
+        database_path,
+        POW_LIMIT,
+        genesis.header,
+        adjusted_time_provider=lambda: now,
+        identity_binding=binding,
+    )
+    state.add_header(candidate.header)
+    state.archive_block_body(candidate)
+    original_reorganize = state.utxos.reorganize_to_best
+
+    def pause_after_sql(chain, replacement_blocks=None):
+        result = original_reorganize(chain, replacement_blocks)
+        mutation_applied.set()
+        # The parent terminates this process while the coordinator's outer
+        # SQLite transaction is still open and before it can COMMIT.
+        multiprocessing.Event().wait(60)
+        return result
+
+    state.utxos.reorganize_to_best = pause_after_sql
+    state.reorganize_best()
+
+
 
 
 class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
@@ -711,6 +742,78 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 for state in states:
                     state.close()
+
+
+    async def test_hard_process_kill_during_coordinated_reorg_rolls_back_on_reopen(self):
+        """SIGKILL after SQL mutation but before COMMIT leaves the old tip intact."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            candidate = mined_block(2, old.header.hash, 150)
+            binding = identity_binding(genesis)
+            data_dir = root / "crash-node"
+            data_dir.mkdir(mode=0o700)
+            data_dir.chmod(0o700)
+            database_path = data_dir / "node.sqlite"
+
+            initial = PersistentNodeState.open_locked(
+                data_dir, database_path, POW_LIMIT, genesis.header,
+                adjusted_time_provider=lambda: now, identity_binding=binding,
+            )
+            initial.connect_best_block(genesis, 0)
+            initial.add_header(old.header)
+            initial.connect_best_block(old, 1)
+            expected_snapshot = utxo_snapshot(initial)
+            initial.close()
+
+            context = multiprocessing.get_context("fork")
+            mutation_applied = context.Event()
+            child = context.Process(
+                target=_hard_kill_during_reorg_child,
+                args=(
+                    data_dir, database_path, genesis, candidate, binding,
+                    now, mutation_applied,
+                ),
+            )
+            child.start()
+            try:
+                self.assertTrue(
+                    mutation_applied.wait(15),
+                    "child did not reach the in-transaction SQL mutation boundary",
+                )
+                child.kill()
+                child.join(15)
+                self.assertFalse(child.is_alive(), "SIGKILL child did not exit")
+                self.assertEqual(child.exitcode, -signal.SIGKILL)
+            finally:
+                if child.is_alive():
+                    child.kill()
+                    child.join(15)
+
+            recovered = PersistentNodeState.open_locked(
+                data_dir, database_path, POW_LIMIT, genesis.header,
+                adjusted_time_provider=lambda: now, identity_binding=binding,
+            )
+            try:
+                self.assertEqual(recovered.utxos.tip(), (1, old.header.hash))
+                self.assertEqual(
+                    recovered.headers.chain.best_hash, candidate.header.hash
+                )
+                self.assertEqual(
+                    recovered.utxos.load_block_body(candidate.header.hash).serialize(),
+                    candidate.serialize(),
+                )
+                self.assertEqual(utxo_snapshot(recovered), expected_snapshot)
+                self.assertFalse(recovered.recovery_journal.pending())
+                recovered.utxos.verify_integrity()
+                recovered.utxos.verify_monetary_integrity(
+                    recovered.headers.chain,
+                    expected_genesis_hash=genesis.header.hash,
+                )
+            finally:
+                recovered.close()
 
 
 if __name__ == "__main__":
