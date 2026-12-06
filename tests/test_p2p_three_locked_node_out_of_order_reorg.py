@@ -236,9 +236,13 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(
                     all(state.data_directory_locked for state in states)
                 )
-                for peer in receiver_peers:
+                self.assertEqual(
+                    len(served_order), 2,
+                    "the source must serve both independent receiving peers",
+                )
+                for delivered in served_order.values():
                     self.assertEqual(
-                        served_order.get(peer, [])[:2],
+                        delivered[:2],
                         [fork_two.header.hash, fork_one.header.hash],
                         "the child body must be delivered before its parent",
                     )
