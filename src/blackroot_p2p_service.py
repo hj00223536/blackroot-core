@@ -128,7 +128,18 @@ class P2PSyncService:
                 from .blackroot_blocks import Block
                 block_hash = Block.deserialize(payload).header.hash
                 if self.reorg.pool.assigned_peer(block_hash) == peer:
-                    self.reorg.accept_block(peer, payload)
+                    try:
+                        self.reorg.accept_block(peer, payload)
+                    except Exception:
+                        # accept_block releases an invalid body's assignment and
+                        # records the source as tried. Retry immediately on another
+                        # connected peer before the manager closes the bad session.
+                        alternatives = self._peers()
+                        alternatives.pop(peer, None)
+                        await self.reorg.retry_released_bodies(
+                            (block_hash,), alternatives
+                        )
+                        raise
                 elif self.blocks.pool.assigned_peer(block_hash) == peer:
                     self.blocks.accept_block(peer, payload)
                     # Completing genesis may turn on ordered body sync for
