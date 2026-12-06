@@ -90,7 +90,10 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
             try:
                 for name in ("source", "receiver-a", "receiver-b"):
                     data_dir = root / name
-                    data_dir.mkdir()
+                    data_dir.mkdir(mode=0o700)
+                    # mkdir(mode=...) is filtered by the process umask; enforce
+                    # the private-directory invariant explicitly for CI runners.
+                    data_dir.chmod(0o700)
                     state = PersistentNodeState.open_locked(
                         data_dir,
                         data_dir / "node.sqlite",
