@@ -9,7 +9,7 @@ The `src.blackroot_wallet_keys` module supplies:
 - compressed public-key derivation and HASH160;
 - Base58Check P2PKH address encoding when an explicitly supplied one-byte version is available;
 - an encrypted local keystore using scrypt and AES-256-GCM;
-- exclusive file creation, a private mode-0700 keystore directory, a mode-0600 keystore file, symlink-directory rejection, and key-material validation before storage; no overwrite, private-key printing, or network upload.
+- exclusive file creation, a newly created mode-0700 keystore directory (or rejection of a permissive pre-existing directory without changing its permissions), a mode-0600 keystore file, final-directory symlink rejection, and key-material validation before storage; no overwrite, private-key printing, or network upload.
 
 Run locally:
 
