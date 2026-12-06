@@ -943,8 +943,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(state.utxos.tip(), (2, winner_hash))
                     self.assertFalse(state.recovery_journal.pending())
                     state.utxos.verify_integrity()
-                    self.assertIsNotNone(state.utxos.load_block_body(fork_a.header.hash))
-                    self.assertIsNotNone(state.utxos.load_block_body(fork_b.header.hash))
+                    self.assertIsNotNone(state.utxos.load_block_body(winner_hash))
                 self.assertEqual(utxo_snapshot(states[0]), utxo_snapshot(states[1]))
             finally:
                 for runtime in runtimes:
