@@ -24,6 +24,7 @@ from src.blackroot_node_runtime import BlackrootNodeRuntime
 from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_header_sync import PeerHeaderSync
+from src.blackroot_p2p_headers import encode_headers
 from src.blackroot_p2p_inventory import (
     decode_inventory, encode_inventory, InventoryVector, INV_TYPE_BLOCK,
 )
@@ -814,6 +815,138 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 )
             finally:
                 recovered.close()
+
+
+    async def test_locked_tcp_receivers_converge_when_competing_forks_arrive_in_opposite_orders(self):
+        """Two locked receivers learn equal-work forks from real TCP peers in opposite orders."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            fork_a = mined_block(2, old.header.hash, 120)
+            fork_b = mined_block(2, old.header.hash, 121)
+            winner_hash = min(fork_a.header.hash, fork_b.header.hash)
+            binding = identity_binding(genesis)
+            bodies = {
+                fork_a.header.hash: fork_a,
+                fork_b.header.hash: fork_b,
+            }
+
+            def make_announcement_source(candidate, nonce):
+                def factory(peer):
+                    async def dispatch(command, payload):
+                        if command == "getheaders":
+                            await peer.send("headers", encode_headers([candidate.header]))
+                        elif command == "getdata":
+                            for item in decode_inventory(payload):
+                                if item.kind == INV_TYPE_BLOCK and item.item_hash in bodies:
+                                    await peer.send("block", bodies[item.item_hash].serialize())
+                    return dispatch
+                return PeerManager(
+                    magic=MAGIC,
+                    local_version=VersionMessage(
+                        PROTOCOL_VERSION, 0, now, nonce, 1,
+                        f"/blackroot:fork-announcer-{nonce}/",
+                    ),
+                    max_peers=4,
+                    handshake_timeout=3,
+                    idle_timeout=15,
+                    network_id=NETWORK_ID,
+                    genesis_hash=genesis.header.hash,
+                    on_peer_message_factory=factory,
+                )
+
+            source_a = make_announcement_source(fork_a, 5101)
+            source_b = make_announcement_source(fork_b, 5102)
+            receivers = []
+            runtimes = []
+            states = []
+            try:
+                host_a, port_a = await source_a.start_server("127.0.0.1", 0)
+                host_b, port_b = await source_b.start_server("127.0.0.1", 0)
+
+                for index in (1, 2):
+                    data_dir = root / f"receiver-{index}"
+                    data_dir.mkdir(mode=0o700)
+                    data_dir.chmod(0o700)
+                    state = PersistentNodeState.open_locked(
+                        data_dir,
+                        data_dir / "node.sqlite",
+                        POW_LIMIT,
+                        genesis.header,
+                        adjusted_time_provider=lambda: now,
+                        identity_binding=binding,
+                    )
+                    state.connect_best_block(genesis, 0)
+                    state.add_header(old.header)
+                    state.connect_best_block(old, 1)
+                    states.append(state)
+
+                    manager = PeerManager(
+                        magic=MAGIC,
+                        local_version=VersionMessage(
+                            PROTOCOL_VERSION, 0, now, 5200 + index, 0,
+                            f"/blackroot:tcp-fork-receiver-{index}/",
+                        ),
+                        max_peers=2,
+                        handshake_timeout=3,
+                        idle_timeout=15,
+                        network_id=NETWORK_ID,
+                        genesis_hash=genesis.header.hash,
+                    )
+                    runtime = BlackrootNodeRuntime(
+                        state, manager,
+                        protocol_version=PROTOCOL_VERSION,
+                        request_timeout=3,
+                        require_locked_state=True,
+                    )
+                    runtimes.append(runtime)
+                    peer_a = await runtime.connect(host_a, port_a)
+                    peer_b = await runtime.connect(host_b, port_b)
+                    deadline = asyncio.get_running_loop().time() + 5
+                    while not (peer_a.connected and peer_b.connected):
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail("competing-fork TCP peers did not complete handshake")
+                        await asyncio.sleep(0.01)
+                    receivers.append((peer_a, peer_b))
+
+                async def announce_and_wait(runtime, state, peer, block):
+                    await runtime.synchronize(peer)
+                    deadline = asyncio.get_running_loop().time() + 8
+                    while state.headers.chain.node(block.header.hash) is None:
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail("receiver did not accept the announced competing header")
+                        await asyncio.sleep(0.01)
+                    while state.utxos.tip() != (2, block.header.hash):
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail(
+                                "receiver did not activate the first announced fork body; "
+                                f"tip={state.utxos.tip()}"
+                            )
+                        await asyncio.sleep(0.01)
+
+                # Receiver 1 learns A then B; receiver 2 learns B then A.
+                await announce_and_wait(runtimes[0], states[0], receivers[0][0], fork_a)
+                await announce_and_wait(runtimes[0], states[0], receivers[0][1], fork_b)
+                await announce_and_wait(runtimes[1], states[1], receivers[1][1], fork_b)
+                await announce_and_wait(runtimes[1], states[1], receivers[1][0], fork_a)
+
+                for state in states:
+                    self.assertEqual(state.headers.chain.best_hash, winner_hash)
+                    self.assertEqual(state.utxos.tip(), (2, winner_hash))
+                    self.assertFalse(state.recovery_journal.pending())
+                    state.utxos.verify_integrity()
+                    self.assertIsNotNone(state.utxos.load_block_body(fork_a.header.hash))
+                    self.assertIsNotNone(state.utxos.load_block_body(fork_b.header.hash))
+                self.assertEqual(utxo_snapshot(states[0]), utxo_snapshot(states[1]))
+            finally:
+                for runtime in runtimes:
+                    await runtime.close()
+                for source in (source_a, source_b):
+                    await source.close()
+                for state in states:
+                    state.close()
 
 
 if __name__ == "__main__":
