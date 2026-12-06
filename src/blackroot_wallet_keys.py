@@ -91,10 +91,13 @@ def write_encrypted_keystore(path: Path, secret: bytes, password: str) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.is_symlink():
         raise OSError("keystore directory must not be a symbolic link")
-    # The keystore contains encrypted key material; keep its directory private too.
-    os.chmod(path.parent, 0o700)
-    if path.parent.stat().st_mode & 0o077:
-        raise PermissionError("keystore directory permissions are not private")
+    # Never change permissions on a pre-existing caller-selected directory.
+    # Require it to already be private; newly created directories use mode 0700.
+    parent_stat = path.parent.stat()
+    if parent_stat.st_mode & 0o077:
+        raise PermissionError("keystore directory must already have private permissions (0700)")
+    if hasattr(os, "getuid") and parent_stat.st_uid != os.getuid():
+        raise PermissionError("keystore directory must be owned by the current user")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
