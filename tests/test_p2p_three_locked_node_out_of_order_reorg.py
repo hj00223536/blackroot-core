@@ -345,5 +345,162 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                     state.close()
 
 
+    async def test_invalid_body_over_tcp_releases_request_and_retries_other_peer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            candidate = mined_block(2, old.header.hash, 150)
+            binding = identity_binding(genesis)
+            data_dir = root / "receiver"
+            data_dir.mkdir(mode=0o700)
+            data_dir.chmod(0o700)
+            state = PersistentNodeState.open_locked(
+                data_dir,
+                data_dir / "node.sqlite",
+                POW_LIMIT,
+                genesis.header,
+                adjusted_time_provider=lambda: now,
+                identity_binding=binding,
+            )
+            bad_source = good_source = receiver_manager = None
+            runtime = None
+            try:
+                state.connect_best_block(genesis, 0)
+                state.add_header(old.header)
+                state.connect_best_block(old, 1)
+                state.add_header(candidate.header)
+                original_tip = state.utxos.tip()
+                original_snapshot = utxo_snapshot(state)
+
+                invalid_tx = Transaction(
+                    1,
+                    (TxInput(
+                        OutPoint(ZERO_TXID, COINBASE_INDEX), b"invalid-merkle-body"
+                    ),),
+                    (TxOutput(block_subsidy(2), b"miner"),),
+                )
+                invalid_block = Block(candidate.header, (invalid_tx,))
+                self.assertNotEqual(
+                    merkle_root(tx.txid for tx in invalid_block.transactions),
+                    candidate.header.merkle_root,
+                )
+
+                good_requested = asyncio.Event()
+                allow_good_response = asyncio.Event()
+
+                def source_manager(block_to_serve, *, gate=None, requested=None, nonce):
+                    def factory(peer):
+                        async def dispatch(command, payload):
+                            if command != "getdata":
+                                return
+                            requested_items = [
+                                item for item in decode_inventory(payload)
+                                if item.kind == INV_TYPE_BLOCK
+                            ]
+                            if any(item.item_hash == candidate.header.hash for item in requested_items):
+                                if requested is not None:
+                                    requested.set()
+                                if gate is not None:
+                                    await gate.wait()
+                                await peer.send("block", block_to_serve.serialize())
+                        return dispatch
+
+                    return PeerManager(
+                        magic=MAGIC,
+                        local_version=VersionMessage(
+                            PROTOCOL_VERSION, 0, now, nonce, 1,
+                            f"/blackroot:body-source-{nonce}/",
+                        ),
+                        max_peers=2,
+                        handshake_timeout=3,
+                        idle_timeout=15,
+                        network_id=NETWORK_ID,
+                        genesis_hash=genesis.header.hash,
+                        on_peer_message_factory=factory,
+                    )
+
+                bad_source = source_manager(invalid_block, nonce=3001)
+                good_source = source_manager(
+                    candidate, gate=allow_good_response,
+                    requested=good_requested, nonce=3002,
+                )
+                bad_host, bad_port = await bad_source.start_server("127.0.0.1", 0)
+                good_host, good_port = await good_source.start_server("127.0.0.1", 0)
+
+                receiver_manager = PeerManager(
+                    magic=MAGIC,
+                    local_version=VersionMessage(
+                        PROTOCOL_VERSION, 0, now, 3003, 0,
+                        "/blackroot:invalid-body-receiver/",
+                    ),
+                    max_peers=2,
+                    handshake_timeout=3,
+                    idle_timeout=15,
+                    network_id=NETWORK_ID,
+                    genesis_hash=genesis.header.hash,
+                )
+                runtime = BlackrootNodeRuntime(
+                    state, receiver_manager,
+                    protocol_version=PROTOCOL_VERSION,
+                    request_timeout=3,
+                    require_locked_state=True,
+                )
+                bad_peer = await runtime.connect(bad_host, bad_port)
+                good_peer = await runtime.connect(good_host, good_port)
+                deadline = asyncio.get_running_loop().time() + 5
+                while not (bad_peer.connected and good_peer.connected):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self.fail("both TCP body sources must complete handshake")
+                    await asyncio.sleep(0.01)
+
+                runtime.sync.reorg.pool.assign(candidate.header.hash, [bad_peer])
+                await bad_peer.send(
+                    "getdata",
+                    encode_inventory([
+                        InventoryVector(INV_TYPE_BLOCK, candidate.header.hash)
+                    ]),
+                )
+
+                await asyncio.wait_for(good_requested.wait(), timeout=5)
+                self.assertFalse(bad_peer.connected)
+                self.assertIs(
+                    runtime.sync.reorg.pool.assigned_peer(candidate.header.hash),
+                    good_peer,
+                    "disconnect must reassign the released body request to the alternate peer",
+                )
+                self.assertEqual(state.utxos.tip(), original_tip)
+                self.assertEqual(utxo_snapshot(state), original_snapshot)
+                self.assertIsNone(state.utxos.load_block_body(candidate.header.hash))
+
+                allow_good_response.set()
+                deadline = asyncio.get_running_loop().time() + 5
+                while state.utxos.tip() != (2, candidate.header.hash):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self.fail("valid alternate-peer body did not activate the candidate")
+                    await asyncio.sleep(0.01)
+
+                self.assertEqual(
+                    state.utxos.load_block_body(candidate.header.hash).serialize(),
+                    candidate.serialize(),
+                )
+                self.assertEqual(runtime.sync.reorg.pool.pending_hashes, ())
+                self.assertTrue(
+                    any("Merkle root mismatch" in str(error)
+                        for error in receiver_manager.background_errors),
+                    "receiver must record the rejected invalid TCP body",
+                )
+                state.utxos.verify_integrity()
+            finally:
+                if runtime is not None:
+                    await runtime.close()
+                for manager in (bad_source, good_source):
+                    if manager is not None:
+                        await manager.close()
+                if state is not None:
+                    state.close()
+
+
 if __name__ == "__main__":
     unittest.main()
