@@ -86,7 +86,13 @@ def write_encrypted_keystore(path: Path, secret: bytes, password: str) -> None:
                    "ciphertext": base64.b64encode(ciphertext).decode("ascii")},
         "warning": "Prototype keystore. Keep offline backups. Never share this file or password.",
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise OSError("keystore directory must not be a symbolic link")
+    # The keystore contains encrypted key material; keep its directory private too.
+    os.chmod(path.parent, 0o700)
+    if path.parent.stat().st_mode & 0o077:
+        raise PermissionError("keystore directory permissions are not private")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -98,10 +104,9 @@ def write_encrypted_keystore(path: Path, secret: bytes, password: str) -> None:
         except OSError:
             pass
         raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    os.chmod(path, 0o600)
+    if path.stat().st_mode & 0o077:
+        raise PermissionError("keystore file permissions are not private")
 
 
 def generate_wallet(path: Path, version: int | None) -> str | None:
