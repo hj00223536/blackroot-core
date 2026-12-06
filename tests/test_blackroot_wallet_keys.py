@@ -59,6 +59,13 @@ class FounderWalletKeyTests(unittest.TestCase):
                 write_encrypted_keystore(path, secret, "another-long-password")
             self.assertEqual(path.read_bytes(), before)
 
+    def test_keystore_rejects_invalid_private_key_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "founder.keystore"
+            with self.assertRaises(ValueError):
+                write_encrypted_keystore(path, bytes(32), "another-long-password")
+            self.assertFalse(path.exists())
+
     def test_keystore_parent_directory_is_restricted(self):
         secret = (11).to_bytes(32, "big")
         with tempfile.TemporaryDirectory() as directory:
