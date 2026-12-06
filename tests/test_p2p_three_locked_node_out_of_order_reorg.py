@@ -7,7 +7,6 @@ locked-state lifecycle adapter.
 """
 import asyncio
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -108,6 +107,12 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 source_state, receiver_a, receiver_b = states
                 source_state.add_header(fork_one.header)
                 source_state.add_header(fork_two.header)
+                # The source is also a fully initialized locked node. Archive
+                # the fork bodies and activate its selected branch before it
+                # serves the receivers.
+                source_state.archive_block_body(fork_two)
+                source_state.archive_block_body(fork_one)
+                source_state.reorganize_best()
 
                 served_order = []
                 source_header_sync = PeerHeaderSync(
@@ -188,6 +193,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0.01)
 
                 await asyncio.gather(*(runtime.synchronize() for runtime in runtimes))
+                deadline = asyncio.get_running_loop().time() + 8
 
                 async def wait_for_convergence():
                     expected = (2, fork_two.header.hash)
