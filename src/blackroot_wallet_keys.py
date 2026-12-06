@@ -73,6 +73,8 @@ def _derive_key(password: str, salt: bytes) -> bytes:
 
 
 def write_encrypted_keystore(path: Path, secret: bytes, password: str) -> None:
+    # Reject malformed key material before it can be persisted as a wallet.
+    public_key_from_secret(secret)
     salt = secrets.token_bytes(16)
     nonce = secrets.token_bytes(12)
     key = _derive_key(password, salt)
