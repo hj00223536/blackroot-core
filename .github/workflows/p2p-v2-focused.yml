@@ -1,6 +1,8 @@
 name: p2p-v2-focused-tests
 
 on:
+  push:
+    branches: ['**']
   # Validate both canonical mainline PRs and stacked candidate PRs.
   pull_request:
     branches: [main, feat/locked-database-identity-lifecycle]

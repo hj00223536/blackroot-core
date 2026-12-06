@@ -455,17 +455,18 @@ store.apply(tx)
             ).fetchone()[0]
         self.assertEqual(issued, "900")
 
-    def test_coordinator_owned_connection_initializes_and_commits_bootstrap_state(self):
+    def test_coordinator_owned_connection_rejects_unauthenticated_bootstrap(self):
         shared_path = Path(self.tempdir.name) / "shared.sqlite"
         funding = OutPoint(bytes.fromhex("51" * 32), 0)
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
                 store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
                 self.assertIs(store._external_connection, connection)
-                store.add_genesis_output(funding, TxOutput(700, b"shared"))
-                self.assertEqual(store.get(funding), TxOutput(700, b"shared"))
+                with self.assertRaisesRegex(RuntimeError, "bootstrap issuance"):
+                    store.add_genesis_output(funding, TxOutput(700, b"shared"))
+                self.assertIsNone(store.get(funding))
         reopened = UTXOStore(shared_path, _allow_standalone=True)
-        self.assertEqual(reopened.get(funding), TxOutput(700, b"shared"))
+        self.assertIsNone(reopened.get(funding))
 
     def test_coordinator_rolls_back_utxo_schema_and_bootstrap_state_together(self):
         shared_path = Path(self.tempdir.name) / "rollback.sqlite"
@@ -474,7 +475,8 @@ store.apply(tx)
             with self.assertRaisesRegex(ValueError, "abort coordinated setup"):
                 with coordinator.transaction() as connection:
                     store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
-                    store.add_genesis_output(funding, TxOutput(701, b"rollback"))
+                    with self.assertRaisesRegex(RuntimeError, "bootstrap issuance"):
+                        store.add_genesis_output(funding, TxOutput(701, b"rollback"))
                     raise ValueError("abort coordinated setup")
         # The coordinated first-time setup must roll back the entire schema,
         # not merely the UTXO rows or bootstrap accounting metadata.
@@ -490,34 +492,33 @@ store.apply(tx)
         self.assertEqual(tables, [])
         self.assertEqual(indexes, [])
 
-    def test_apply_commits_inside_coordinator_transaction(self):
+    def test_apply_is_rejected_inside_coordinator_transaction(self):
         shared_path = Path(self.tempdir.name) / "coordinated-apply.sqlite"
         funding = OutPoint(bytes.fromhex("53" * 32), 0)
         tx = Transaction(1, (TxInput(funding),), (TxOutput(650, b"recipient"),))
+        seeded = UTXOStore(shared_path, _allow_standalone=True)
+        seeded.add_genesis_output(funding, TxOutput(700, b"funding"))
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
                 store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
-                store.add_genesis_output(funding, TxOutput(700, b"funding"))
-            with coordinator.transaction() as connection:
-                store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
-                self.assertEqual(store.apply(tx), 50)
+                with self.assertRaisesRegex(RuntimeError, "apply.*not yet available"):
+                    store.apply(tx)
         reopened = UTXOStore(shared_path, _allow_standalone=True)
-        self.assertIsNone(reopened.get(funding))
-        self.assertEqual(reopened.get(OutPoint(tx.txid, 0)), TxOutput(650, b"recipient"))
+        self.assertEqual(reopened.get(funding), TxOutput(700, b"funding"))
+        self.assertIsNone(reopened.get(OutPoint(tx.txid, 0)))
+        reopened.verify_integrity()
 
-    def test_outer_rollback_reverts_coordinated_apply(self):
+    def test_outer_transaction_keeps_state_unchanged_when_coordinated_apply_is_rejected(self):
         shared_path = Path(self.tempdir.name) / "rollback-apply.sqlite"
         funding = OutPoint(bytes.fromhex("54" * 32), 0)
         tx = Transaction(1, (TxInput(funding),), (TxOutput(650, b"recipient"),))
+        seeded = UTXOStore(shared_path, _allow_standalone=True)
+        seeded.add_genesis_output(funding, TxOutput(700, b"funding"))
         with SQLiteTransactionCoordinator(shared_path) as coordinator:
             with coordinator.transaction() as connection:
                 store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
-                store.add_genesis_output(funding, TxOutput(700, b"funding"))
-            with self.assertRaisesRegex(RuntimeError, "abort coordinated apply"):
-                with coordinator.transaction() as connection:
-                    store = UTXOStore(shared_path, connection=connection, _allow_standalone=True)
+                with self.assertRaisesRegex(RuntimeError, "apply.*not yet available"):
                     store.apply(tx)
-                    raise RuntimeError("abort coordinated apply")
         reopened = UTXOStore(shared_path, _allow_standalone=True)
         self.assertEqual(reopened.get(funding), TxOutput(700, b"funding"))
         self.assertIsNone(reopened.get(OutPoint(tx.txid, 0)))
