@@ -22,7 +22,9 @@ from src.blackroot_node_runtime import BlackrootNodeRuntime
 from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_p2p_handshake import VersionMessage
 from src.blackroot_p2p_header_sync import PeerHeaderSync
-from src.blackroot_p2p_inventory import decode_inventory, INV_TYPE_BLOCK
+from src.blackroot_p2p_inventory import (
+    decode_inventory, encode_inventory, InventoryVector, INV_TYPE_BLOCK,
+)
 from src.blackroot_p2p_manager import PeerManager
 from src.blackroot_transactions import (
     OutPoint, Transaction, TxInput, TxOutput, merkle_root,
@@ -86,6 +88,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
             states = []
             managers = []
             runtimes = []
+            receiver_peers = []
             source_manager = None
             try:
                 for name in ("source", "receiver-a", "receiver-b"):
@@ -117,7 +120,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 source_state.archive_block_body(fork_one)
                 source_state.reorganize_best()
 
-                served_order = []
+                served_order = {}
                 source_header_sync = PeerHeaderSync(
                     source_state.headers.chain,
                     protocol_version=PROTOCOL_VERSION,
@@ -147,7 +150,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                             ):
                                 block = bodies.get(block_hash)
                                 if block is not None:
-                                    served_order.append(block_hash)
+                                    served_order.setdefault(peer, []).append(block_hash)
                                     await peer.send("block", block.serialize())
                     return dispatch
 
@@ -194,9 +197,30 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                         if asyncio.get_running_loop().time() >= deadline:
                             self.fail("locked node TCP handshake did not complete")
                         await asyncio.sleep(0.01)
+                    receiver_peers.append(peer)
+                    # Reserve both validated-fork body requests before header
+                    # sync can schedule ancestor-first downloads. The test then
+                    # drives the real assigned-request path in child-first order.
+                    runtime.sync.reorg.pool.assign(fork_two.header.hash, [peer])
+                    runtime.sync.reorg.pool.assign(fork_one.header.hash, [peer])
 
                 await asyncio.gather(*(runtime.synchronize() for runtime in runtimes))
                 deadline = asyncio.get_running_loop().time() + 8
+                while any(state.headers.chain.best_hash != fork_two.header.hash
+                          for state in states[1:]):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self.fail("receivers did not validate the announced fork headers")
+                    await asyncio.sleep(0.01)
+
+                for peer in receiver_peers:
+                    await peer.send(
+                        "getdata",
+                        encode_inventory([InventoryVector(INV_TYPE_BLOCK, fork_two.header.hash)]),
+                    )
+                    await peer.send(
+                        "getdata",
+                        encode_inventory([InventoryVector(INV_TYPE_BLOCK, fork_one.header.hash)]),
+                    )
 
                 async def wait_for_convergence():
                     expected = (2, fork_two.header.hash)
@@ -212,11 +236,12 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(
                     all(state.data_directory_locked for state in states)
                 )
-                self.assertEqual(
-                    served_order[:2],
-                    [fork_two.header.hash, fork_one.header.hash],
-                    "the child body must be delivered before its parent",
-                )
+                for peer in receiver_peers:
+                    self.assertEqual(
+                        served_order.get(peer, [])[:2],
+                        [fork_two.header.hash, fork_one.header.hash],
+                        "the child body must be delivered before its parent",
+                    )
                 self.assertEqual(
                     receiver_a.headers.chain.best_hash, fork_two.header.hash
                 )
