@@ -135,7 +135,7 @@ class P2PSyncService:
                         # completed; accept_block records that source as tried.
                         # A later consensus/UTXO rejection happens after the body
                         # assignment was completed and must not trigger a redownload.
-                        if peer in self.reorg._tried_peers.get(block_hash, set()):
+                        if self.reorg.body_source_was_rejected(block_hash, peer):
                             alternatives = self._peers()
                             alternatives.pop(peer, None)
                             await self.reorg.retry_released_bodies(
