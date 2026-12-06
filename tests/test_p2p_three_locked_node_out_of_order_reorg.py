@@ -654,5 +654,64 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                     state.close()
 
 
+    async def test_locked_nodes_converge_on_equal_work_forks_in_opposite_arrival_orders(self):
+        """Persistent locked nodes apply the deterministic equal-work tie-break.
+
+        This is deliberately a persistent-state convergence test, not a TCP
+        announcement test; peer-delivery convergence remains a separate gate.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            fork_a = mined_block(2, old.header.hash, 120)
+            fork_b = mined_block(2, old.header.hash, 121)
+            binding = identity_binding(genesis)
+            winner_hash = min(fork_a.header.hash, fork_b.header.hash)
+            blocks = {
+                fork_a.header.hash: fork_a,
+                fork_b.header.hash: fork_b,
+            }
+            states = []
+            try:
+                for index, name in enumerate(("node-a", "node-b", "node-c")):
+                    data_dir = root / name
+                    data_dir.mkdir(mode=0o700)
+                    data_dir.chmod(0o700)
+                    state = PersistentNodeState.open_locked(
+                        data_dir,
+                        data_dir / "node.sqlite",
+                        POW_LIMIT,
+                        genesis.header,
+                        adjusted_time_provider=lambda: now,
+                        identity_binding=binding,
+                    )
+                    states.append(state)
+                    state.connect_best_block(genesis, 0)
+                    state.add_header(old.header)
+                    state.connect_best_block(old, 1)
+                    ordered = (fork_a, fork_b) if index != 1 else (fork_b, fork_a)
+                    for candidate in ordered:
+                        state.add_header(candidate.header)
+                    for candidate in (fork_a, fork_b):
+                        state.archive_block_body(candidate)
+                    self.assertEqual(state.headers.chain.best_hash, winner_hash)
+                    self.assertEqual(state.reorganize_best(), (2, winner_hash))
+                    self.assertEqual(state.utxos.tip(), (2, winner_hash))
+                    state.utxos.verify_integrity()
+
+                expected = utxo_snapshot(states[0])
+                for state in states[1:]:
+                    self.assertEqual(state.headers.chain.best_hash, winner_hash)
+                    self.assertEqual(state.utxos.tip(), (2, winner_hash))
+                    self.assertEqual(utxo_snapshot(state), expected)
+                    self.assertFalse(state.recovery_journal.pending())
+                    state.utxos.verify_integrity()
+            finally:
+                for state in states:
+                    state.close()
+
+
 if __name__ == "__main__":
     unittest.main()
