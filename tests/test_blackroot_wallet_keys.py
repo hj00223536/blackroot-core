@@ -66,16 +66,25 @@ class FounderWalletKeyTests(unittest.TestCase):
                 write_encrypted_keystore(path, bytes(32), "another-long-password")
             self.assertFalse(path.exists())
 
-    def test_keystore_parent_directory_is_restricted(self):
+    def test_keystore_creates_private_parent_directory(self):
         secret = (11).to_bytes(32, "big")
         with tempfile.TemporaryDirectory() as directory:
-            private_dir = Path(directory) / "wallet-dir"
-            private_dir.mkdir(mode=0o755)
-            private_dir.chmod(0o755)
+            private_dir = Path(directory) / "new-wallet-dir"
             path = private_dir / "founder.keystore"
             write_encrypted_keystore(path, secret, "another-long-password")
             self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_keystore_refuses_permissive_existing_parent_without_chmod(self):
+        secret = (13).to_bytes(32, "big")
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory) / "existing"
+            parent.mkdir(mode=0o700)
+            parent.chmod(0o755)
+            with self.assertRaises(PermissionError):
+                write_encrypted_keystore(parent / "founder.keystore", secret, "another-long-password")
+            self.assertEqual(parent.stat().st_mode & 0o777, 0o755)
+            self.assertFalse((parent / "founder.keystore").exists())
 
     def test_keystore_rejects_symlink_directory(self):
         secret = (12).to_bytes(32, "big")
