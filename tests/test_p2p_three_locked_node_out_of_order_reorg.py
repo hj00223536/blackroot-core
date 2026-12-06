@@ -286,6 +286,53 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(utxo_snapshot(reopened), expected_snapshot)
                 self.assertFalse(reopened.recovery_journal.pending())
                 reopened.utxos.verify_integrity()
+
+                # Deterministically simulate process failure after the UTXO
+                # reorganization has performed its SQL mutations but before the
+                # coordinator commits the enclosing SQLite transaction. The
+                # raised exception forces SQLite rollback at the transaction
+                # boundary; this is a fault-injection test, not a hard-kill test.
+                crash_candidate = mined_block(
+                    3, fork_two.header.hash, 140
+                )
+                reopened.add_header(crash_candidate.header)
+                reopened.archive_block_body(crash_candidate)
+                original_reorganize = reopened.utxos.reorganize_to_best
+
+                def fail_before_commit(chain, replacement_blocks=None):
+                    original_reorganize(chain, replacement_blocks)
+                    raise RuntimeError("injected failure before coordinated commit")
+
+                reopened.utxos.reorganize_to_best = fail_before_commit
+                try:
+                    with self.assertRaisesRegex(
+                        RuntimeError, "injected failure before coordinated commit"
+                    ):
+                        reopened.reorganize_best()
+                finally:
+                    reopened.utxos.reorganize_to_best = original_reorganize
+
+                self.assertEqual(reopened.utxos.tip(), (2, fork_two.header.hash))
+                self.assertFalse(reopened.recovery_journal.pending())
+                reopened.close()
+                states[2] = PersistentNodeState.open_locked(
+                    root / "receiver-b",
+                    root / "receiver-b" / "node.sqlite",
+                    POW_LIMIT,
+                    genesis.header,
+                    adjusted_time_provider=lambda: now,
+                    identity_binding=binding,
+                )
+                recovered = states[2]
+                self.assertEqual(
+                    recovered.utxos.tip(), (2, fork_two.header.hash)
+                )
+                self.assertEqual(
+                    recovered.headers.chain.best_hash, crash_candidate.header.hash
+                )
+                self.assertFalse(recovered.recovery_journal.pending())
+                self.assertEqual(utxo_snapshot(recovered), expected_snapshot)
+                recovered.utxos.verify_integrity()
             finally:
                 for runtime in runtimes:
                     await runtime.close()
