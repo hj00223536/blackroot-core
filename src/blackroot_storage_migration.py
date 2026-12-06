@@ -965,6 +965,18 @@ def create_consistent_sqlite_snapshot(
         snapshot_db = sqlite3.connect(str(destination), timeout=10.0)
         source_db.backup(snapshot_db, pages=256, sleep=0.05)
 
+        # The backup API copies the SQLite header, including WAL journal mode.
+        # A snapshot handed to the descriptor-pinning importer must be a
+        # self-contained main database file, never a main file plus live WAL.
+        checkpoint = snapshot_db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if checkpoint and checkpoint[0] != 0:
+            raise RuntimeError(f"snapshot WAL checkpoint remained busy: {checkpoint!r}")
+        if checkpoint and checkpoint[1] >= 0 and checkpoint[2] < checkpoint[1]:
+            raise RuntimeError(f"snapshot WAL checkpoint was incomplete: {checkpoint!r}")
+        journal_mode = snapshot_db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if not journal_mode or str(journal_mode[0]).lower() != "delete":
+            raise RuntimeError(f"snapshot could not be converted to a self-contained DELETE journal: {journal_mode!r}")
+
         integrity = snapshot_db.execute("PRAGMA integrity_check").fetchall()
         if integrity != [("ok",)]:
             raise RuntimeError(f"snapshot integrity_check failed: {integrity!r}")
