@@ -131,14 +131,16 @@ class P2PSyncService:
                     try:
                         self.reorg.accept_block(peer, payload)
                     except Exception:
-                        # accept_block releases an invalid body's assignment and
-                        # records the source as tried. Retry immediately on another
-                        # connected peer before the manager closes the bad session.
-                        alternatives = self._peers()
-                        alternatives.pop(peer, None)
-                        await self.reorg.retry_released_bodies(
-                            (block_hash,), alternatives
-                        )
+                        # A malformed body is rejected before its assignment is
+                        # completed; accept_block records that source as tried.
+                        # A later consensus/UTXO rejection happens after the body
+                        # assignment was completed and must not trigger a redownload.
+                        if peer in self.reorg._tried_peers.get(block_hash, set()):
+                            alternatives = self._peers()
+                            alternatives.pop(peer, None)
+                            await self.reorg.retry_released_bodies(
+                                (block_hash,), alternatives
+                            )
                         raise
                 elif self.blocks.pool.assigned_peer(block_hash) == peer:
                     self.blocks.accept_block(peer, payload)
