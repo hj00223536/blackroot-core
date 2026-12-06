@@ -1057,7 +1057,7 @@ def snapshot_legacy_node_databases(
     # and retain it until all three SQLite backups and cross-store checks finish.
     # A running BLACKROOT writer using the normal locked lifecycle therefore
     # makes this offline snapshot fail closed instead of producing a mixed-time set.
-    source_directories = sorted({path.parent for path in sources.values()}, key=str)
+    source_directories = sorted({path.parent.resolve(strict=True) for path in sources.values()}, key=str)
     destination_directory = Path(snapshot_directory).expanduser().resolve(strict=True)
     if destination_directory in source_directories:
         raise ValueError(
