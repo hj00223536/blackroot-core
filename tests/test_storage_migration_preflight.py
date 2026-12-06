@@ -607,6 +607,13 @@ class SQLiteSnapshotTests(unittest.TestCase):
         )
         self.assertEqual(snapshot_clock_calls, [1_000_000])
         self.assertEqual(snapshot_report["status"], "snapshots_validated")
+        for kind in ("header", "utxo", "journal"):
+            snapshot = snapshots_dir / f"blackroot-{kind}-snapshot.sqlite"
+            for suffix in ("-wal", "-shm", "-journal"):
+                self.assertFalse(
+                    Path(str(snapshot) + suffix).exists(),
+                    f"snapshot must be self-contained; found {suffix} for {kind}",
+                )
 
         staged = self.root / "real-store-coordinated.sqlite"
         imported = import_snapshot_set_to_coordinated_database(
