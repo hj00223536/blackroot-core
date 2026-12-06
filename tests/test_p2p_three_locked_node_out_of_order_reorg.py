@@ -502,5 +502,157 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                     state.close()
 
 
+    async def test_assigned_source_disconnects_before_body_and_retries_over_tcp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            candidate = mined_block(2, old.header.hash, 150)
+            binding = identity_binding(genesis)
+            data_dir = root / "receiver"
+            data_dir.mkdir(mode=0o700)
+            data_dir.chmod(0o700)
+            state = PersistentNodeState.open_locked(
+                data_dir,
+                data_dir / "node.sqlite",
+                POW_LIMIT,
+                genesis.header,
+                adjusted_time_provider=lambda: now,
+                identity_binding=binding,
+            )
+            failing_source = alternate_source = receiver_manager = None
+            runtime = None
+            try:
+                state.connect_best_block(genesis, 0)
+                state.add_header(old.header)
+                state.connect_best_block(old, 1)
+                state.add_header(candidate.header)
+                original_tip = state.utxos.tip()
+                original_snapshot = utxo_snapshot(state)
+                failing_requested = asyncio.Event()
+                alternate_requested = asyncio.Event()
+                allow_alternate_body = asyncio.Event()
+
+                def make_source(*, disconnect_before_body=False, serve=False):
+                    def factory(peer):
+                        async def dispatch(command, payload):
+                            if command != "getdata":
+                                return
+                            requested = [
+                                item for item in decode_inventory(payload)
+                                if item.kind == INV_TYPE_BLOCK
+                                and item.item_hash == candidate.header.hash
+                            ]
+                            if not requested:
+                                return
+                            if disconnect_before_body:
+                                failing_requested.set()
+                                # Close the actual TCP session after receiving
+                                # getdata, without sending any block payload.
+                                await peer.close()
+                                return
+                            if serve:
+                                alternate_requested.set()
+                                await allow_alternate_body.wait()
+                                await peer.send("block", candidate.serialize())
+                        return dispatch
+
+                    nonce = 4101 if disconnect_before_body else 4102
+                    return PeerManager(
+                        magic=MAGIC,
+                        local_version=VersionMessage(
+                            PROTOCOL_VERSION, 0, now, nonce, 1,
+                            f"/blackroot:disconnect-source-{nonce}/",
+                        ),
+                        max_peers=2,
+                        handshake_timeout=3,
+                        idle_timeout=15,
+                        network_id=NETWORK_ID,
+                        genesis_hash=genesis.header.hash,
+                        on_peer_message_factory=factory,
+                    )
+
+                failing_source = make_source(disconnect_before_body=True)
+                alternate_source = make_source(serve=True)
+                failing_host, failing_port = await failing_source.start_server(
+                    "127.0.0.1", 0
+                )
+                alternate_host, alternate_port = await alternate_source.start_server(
+                    "127.0.0.1", 0
+                )
+                receiver_manager = PeerManager(
+                    magic=MAGIC,
+                    local_version=VersionMessage(
+                        PROTOCOL_VERSION, 0, now, 4103, 0,
+                        "/blackroot:disconnect-retry-receiver/",
+                    ),
+                    max_peers=2,
+                    handshake_timeout=3,
+                    idle_timeout=15,
+                    network_id=NETWORK_ID,
+                    genesis_hash=genesis.header.hash,
+                )
+                runtime = BlackrootNodeRuntime(
+                    state,
+                    receiver_manager,
+                    protocol_version=PROTOCOL_VERSION,
+                    request_timeout=3,
+                    require_locked_state=True,
+                )
+                failing_peer = await runtime.connect(failing_host, failing_port)
+                alternate_peer = await runtime.connect(alternate_host, alternate_port)
+                deadline = asyncio.get_running_loop().time() + 5
+                while not (failing_peer.connected and alternate_peer.connected):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self.fail("both TCP sources must complete handshake")
+                    await asyncio.sleep(0.01)
+
+                runtime.sync.reorg.pool.assign(candidate.header.hash, [failing_peer])
+                await failing_peer.send(
+                    "getdata",
+                    encode_inventory([
+                        InventoryVector(INV_TYPE_BLOCK, candidate.header.hash)
+                    ]),
+                )
+                await asyncio.wait_for(failing_requested.wait(), timeout=5)
+                await asyncio.wait_for(alternate_requested.wait(), timeout=5)
+
+                self.assertFalse(
+                    failing_peer.connected,
+                    "the initially assigned source must really disconnect",
+                )
+                self.assertIs(
+                    runtime.sync.reorg.pool.assigned_peer(candidate.header.hash),
+                    alternate_peer,
+                    "disconnect callback must release and reassign the body request",
+                )
+                self.assertEqual(state.utxos.tip(), original_tip)
+                self.assertEqual(utxo_snapshot(state), original_snapshot)
+                self.assertIsNone(state.utxos.load_block_body(candidate.header.hash))
+
+                allow_alternate_body.set()
+                deadline = asyncio.get_running_loop().time() + 5
+                while state.utxos.tip() != (2, candidate.header.hash):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self.fail("alternate peer body did not activate after disconnect")
+                    await asyncio.sleep(0.01)
+
+                self.assertEqual(
+                    state.utxos.load_block_body(candidate.header.hash).serialize(),
+                    candidate.serialize(),
+                )
+                self.assertEqual(runtime.sync.reorg.pool.pending_hashes, ())
+                state.utxos.verify_integrity()
+            finally:
+                if runtime is not None:
+                    await runtime.close()
+                for manager in (failing_source, alternate_source):
+                    if manager is not None:
+                        await manager.close()
+                if state is not None:
+                    state.close()
+
+
 if __name__ == "__main__":
     unittest.main()
