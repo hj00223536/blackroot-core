@@ -422,6 +422,16 @@ class SQLiteSnapshotTests(unittest.TestCase):
         self.assertFalse((out / "blackroot-utxo-snapshot.sqlite").exists())
         self.assertFalse((out / "blackroot-journal-snapshot.sqlite").exists())
 
+    def test_snapshot_rejects_destination_inside_source_data_directory(self):
+        with self.assertRaisesRegex(ValueError, "snapshot directory must differ"):
+            snapshot_legacy_node_databases(
+                self.header, self.utxo, self.journal, self.root
+            )
+        self.assertFalse((self.root / "blackroot-header-snapshot.sqlite").exists())
+        self.assertFalse((self.root / "blackroot-utxo-snapshot.sqlite").exists())
+        self.assertFalse((self.root / "blackroot-journal-snapshot.sqlite").exists())
+
+
     def test_all_store_snapshots_are_revalidated_and_sources_unchanged(self):
         before = {p: p.read_bytes() for p in (self.header, self.utxo, self.journal)}
         out = self.root / "snapshots"
@@ -1014,6 +1024,29 @@ class SQLiteSnapshotTests(unittest.TestCase):
                     )
 
             self.assertTrue(mutated["done"])
+
+    def test_pinning_rejects_wal_sidecar_instead_of_dropping_committed_rows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "wal-source.sqlite"
+            destination = root / "pinned.sqlite"
+            connection = sqlite3.connect(source)
+            try:
+                mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                self.assertEqual(mode.lower(), "wal")
+                connection.execute("CREATE TABLE committed_data(value TEXT)")
+                connection.execute("INSERT INTO committed_data VALUES('committed-in-wal')")
+                connection.commit()
+                self.assertTrue(Path(str(source) + "-wal").exists())
+                with self.assertRaisesRegex(RuntimeError, "SQLite sidecar is present"):
+                    migration_module._pin_source_snapshot(
+                        source, destination,
+                        (source.stat().st_dev, source.stat().st_ino),
+                    )
+                self.assertFalse(destination.exists())
+            finally:
+                connection.close()
+
 
     def test_import_rejects_symlink_source_path(self):
         snapshot_dir = self.root / "symlink-source-snapshots"
