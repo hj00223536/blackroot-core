@@ -1,0 +1,264 @@
+"""Three locked persistent nodes exercise TCP fork-body reorganization.
+
+This test deliberately sends the selected fork's child body before its parent.
+All nodes use independent data directories/SQLite databases and the same
+network identity binding. The two receiving nodes use BlackrootNodeRuntime's
+locked-state lifecycle adapter.
+"""
+import asyncio
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from src.blackroot_blocks import Block, COINBASE_INDEX, ZERO_TXID
+from src.blackroot_chain import BlockHeader, ZERO_HASH
+from src.blackroot_consensus import (
+    block_subsidy,
+    check_proof_of_work,
+    decode_compact_target,
+)
+from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_node_runtime import BlackrootNodeRuntime
+from src.blackroot_node_state import PersistentNodeState
+from src.blackroot_p2p_handshake import VersionMessage
+from src.blackroot_p2p_header_sync import PeerHeaderSync
+from src.blackroot_p2p_inventory import decode_inventory, INV_TYPE_BLOCK
+from src.blackroot_p2p_manager import PeerManager
+from src.blackroot_transactions import (
+    OutPoint, Transaction, TxInput, TxOutput, merkle_root,
+)
+from src.blackroot_utxo_db import UTXOStore
+
+BITS = 0x207FFFFF
+POW_LIMIT = decode_compact_target(BITS)
+MAGIC = bytes.fromhex("a1b2c3d4")
+NETWORK_ID = bytes.fromhex("42" * 32)
+PROTOCOL_VERSION = 2
+
+
+def mined_block(height, previous, timestamp):
+    tx = Transaction(
+        1,
+        (TxInput(
+            OutPoint(ZERO_TXID, COINBASE_INDEX),
+            bytes((height + 1, timestamp & 0xff)),
+        ),),
+        (TxOutput(block_subsidy(height), b"miner"),),
+    )
+    root = merkle_root([tx.txid])
+    for nonce in range(10000):
+        header = BlockHeader(1, previous, root, timestamp, BITS, nonce)
+        if check_proof_of_work(header.serialize(), BITS, POW_LIMIT):
+            return Block(header, (tx,))
+    raise AssertionError("proof-of-work nonce search exhausted")
+
+
+def identity_binding(genesis):
+    return DatabaseIdentityBinding(
+        schema_version=UTXOStore.SCHEMA_VERSION,
+        network_id=NETWORK_ID,
+        message_magic=MAGIC,
+        protocol_version=PROTOCOL_VERSION,
+        genesis_hash=genesis.header.hash,
+        pow_limit=POW_LIMIT,
+    )
+
+
+def utxo_snapshot(state):
+    with state.utxos._connection_scope() as db:
+        return db.execute(
+            "SELECT txid, output_index, value, script_pubkey, created_height, "
+            "is_coinbase, created_mtp FROM utxos ORDER BY txid, output_index"
+        ).fetchall()
+
+
+class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
+    async def test_three_locked_nodes_reorganize_after_child_body_arrives_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_000_000
+            genesis = mined_block(0, ZERO_HASH, 100)
+            old = mined_block(1, genesis.header.hash, 110)
+            fork_one = mined_block(1, genesis.header.hash, 120)
+            fork_two = mined_block(2, fork_one.header.hash, 130)
+            binding = identity_binding(genesis)
+
+            states = []
+            managers = []
+            runtimes = []
+            source_manager = None
+            try:
+                for name in ("source", "receiver-a", "receiver-b"):
+                    data_dir = root / name
+                    data_dir.mkdir()
+                    state = PersistentNodeState.open_locked(
+                        data_dir,
+                        data_dir / "node.sqlite",
+                        POW_LIMIT,
+                        genesis.header,
+                        adjusted_time_provider=lambda: now,
+                        identity_binding=binding,
+                    )
+                    state.connect_best_block(genesis, 0)
+                    state.add_header(old.header)
+                    state.connect_best_block(old, 1)
+                    states.append(state)
+
+                source_state, receiver_a, receiver_b = states
+                source_state.add_header(fork_one.header)
+                source_state.add_header(fork_two.header)
+
+                served_order = []
+                source_header_sync = PeerHeaderSync(
+                    source_state.headers.chain,
+                    protocol_version=PROTOCOL_VERSION,
+                    adjusted_time=source_state.headers.adjusted_time_provider,
+                )
+                bodies = {
+                    fork_one.header.hash: fork_one,
+                    fork_two.header.hash: fork_two,
+                }
+
+                def source_handler_factory(peer):
+                    async def dispatch(command, payload):
+                        if command == "getheaders":
+                            await source_header_sync.handle_message(
+                                peer, command, payload
+                            )
+                        elif command == "getdata":
+                            requested = [
+                                item.item_hash
+                                for item in decode_inventory(payload)
+                                if item.kind == INV_TYPE_BLOCK
+                            ]
+                            # Deliberately reverse dependency order: child first.
+                            for block_hash in sorted(
+                                requested,
+                                key=lambda item: 0 if item == fork_two.header.hash else 1,
+                            ):
+                                block = bodies.get(block_hash)
+                                if block is not None:
+                                    served_order.append(block_hash)
+                                    await peer.send("block", block.serialize())
+                    return dispatch
+
+                source_manager = PeerManager(
+                    magic=MAGIC,
+                    local_version=VersionMessage(
+                        PROTOCOL_VERSION, 0, now, 1001, 1,
+                        "/blackroot:locked-source/",
+                    ),
+                    max_peers=4,
+                    handshake_timeout=3,
+                    idle_timeout=15,
+                    network_id=NETWORK_ID,
+                    genesis_hash=genesis.header.hash,
+                    on_peer_message_factory=source_handler_factory,
+                )
+                host, port = await source_manager.start_server("127.0.0.1", 0)
+
+                for index, state in enumerate((receiver_a, receiver_b), start=1):
+                    manager = PeerManager(
+                        magic=MAGIC,
+                        local_version=VersionMessage(
+                            PROTOCOL_VERSION, 0, now, 2000 + index, 0,
+                            f"/blackroot:locked-receiver-{index}/",
+                        ),
+                        max_peers=2,
+                        handshake_timeout=3,
+                        idle_timeout=15,
+                        network_id=NETWORK_ID,
+                        genesis_hash=genesis.header.hash,
+                    )
+                    managers.append(manager)
+                    runtime = BlackrootNodeRuntime(
+                        state,
+                        manager,
+                        protocol_version=PROTOCOL_VERSION,
+                        request_timeout=3,
+                        require_locked_state=True,
+                    )
+                    runtimes.append(runtime)
+                    peer = await runtime.connect(host, port)
+                    deadline = asyncio.get_running_loop().time() + 5
+                    while not peer.connected:
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail("locked node TCP handshake did not complete")
+                        await asyncio.sleep(0.01)
+
+                await asyncio.gather(*(runtime.synchronize() for runtime in runtimes))
+
+                async def wait_for_convergence():
+                    expected = (2, fork_two.header.hash)
+                    while any(state.utxos.tip() != expected for state in states):
+                        if asyncio.get_running_loop().time() >= deadline + 8:
+                            self.fail(
+                                "locked nodes did not converge; "
+                                f"tips={[state.utxos.tip() for state in states]}"
+                            )
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(wait_for_convergence(), timeout=9)
+                self.assertTrue(
+                    all(state.data_directory_locked for state in states)
+                )
+                self.assertEqual(
+                    served_order[:2],
+                    [fork_two.header.hash, fork_one.header.hash],
+                    "the child body must be delivered before its parent",
+                )
+                self.assertEqual(
+                    receiver_a.headers.chain.best_hash, fork_two.header.hash
+                )
+                self.assertEqual(
+                    receiver_b.headers.chain.best_hash, fork_two.header.hash
+                )
+                expected_snapshot = utxo_snapshot(source_state)
+                self.assertEqual(utxo_snapshot(receiver_a), expected_snapshot)
+                self.assertEqual(utxo_snapshot(receiver_b), expected_snapshot)
+                for state in states:
+                    state.utxos.verify_integrity()
+                    self.assertIsNotNone(
+                        state.utxos.load_block_body(fork_one.header.hash)
+                    )
+                    self.assertIsNotNone(
+                        state.utxos.load_block_body(fork_two.header.hash)
+                    )
+
+                # Restart one receiving node through the same locked lifecycle.
+                receiver_b.close()
+                states[2] = PersistentNodeState.open_locked(
+                    root / "receiver-b",
+                    root / "receiver-b" / "node.sqlite",
+                    POW_LIMIT,
+                    genesis.header,
+                    adjusted_time_provider=lambda: now,
+                    identity_binding=binding,
+                )
+                reopened = states[2]
+                self.assertEqual(reopened.utxos.tip(), (2, fork_two.header.hash))
+                self.assertEqual(
+                    reopened.headers.chain.best_hash, fork_two.header.hash
+                )
+                self.assertEqual(
+                    reopened.utxos.load_block_body(fork_two.header.hash).serialize(),
+                    fork_two.serialize(),
+                )
+                self.assertEqual(utxo_snapshot(reopened), expected_snapshot)
+                self.assertFalse(reopened.recovery_journal.pending())
+                reopened.utxos.verify_integrity()
+            finally:
+                for runtime in runtimes:
+                    await runtime.close()
+                if source_manager is not None:
+                    await source_manager.close()
+                for manager in managers:
+                    if manager.listening or manager.peer_count:
+                        await manager.close()
+                for state in states:
+                    state.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
