@@ -912,7 +912,7 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                     receivers.append((peer_a, peer_b))
 
                 async def announce_and_wait(runtime, state, peer, block, *, wait_for_activation):
-                    await runtime.synchronize(peer)
+                    await runtime.sync.start_peer_sync(peer)
                     deadline = asyncio.get_running_loop().time() + 8
                     while state.headers.chain.node(block.header.hash) is None:
                         if asyncio.get_running_loop().time() >= deadline:
