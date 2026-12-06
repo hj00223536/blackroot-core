@@ -911,28 +911,34 @@ class ThreeLockedNodeOutOfOrderReorgTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0.01)
                     receivers.append((peer_a, peer_b))
 
-                async def announce_and_wait(runtime, state, peer, block):
+                async def announce_and_wait(runtime, state, peer, block, *, wait_for_activation):
                     await runtime.synchronize(peer)
                     deadline = asyncio.get_running_loop().time() + 8
                     while state.headers.chain.node(block.header.hash) is None:
                         if asyncio.get_running_loop().time() >= deadline:
                             self.fail("receiver did not accept the announced competing header")
                         await asyncio.sleep(0.01)
-                    while state.utxos.tip() != (2, block.header.hash):
-                        if asyncio.get_running_loop().time() >= deadline:
-                            self.fail(
-                                "receiver did not activate the first announced fork body; "
-                                f"tip={state.utxos.tip()}"
-                            )
-                        await asyncio.sleep(0.01)
+                    if wait_for_activation:
+                        while state.utxos.tip() != (2, block.header.hash):
+                            if asyncio.get_running_loop().time() >= deadline:
+                                self.fail(
+                                    "receiver did not activate the first announced fork body; "
+                                    f"tip={state.utxos.tip()}"
+                                )
+                            await asyncio.sleep(0.01)
 
                 # Receiver 1 learns A then B; receiver 2 learns B then A.
-                await announce_and_wait(runtimes[0], states[0], receivers[0][0], fork_a)
-                await announce_and_wait(runtimes[0], states[0], receivers[0][1], fork_b)
-                await announce_and_wait(runtimes[1], states[1], receivers[1][1], fork_b)
-                await announce_and_wait(runtimes[1], states[1], receivers[1][0], fork_a)
+                await announce_and_wait(runtimes[0], states[0], receivers[0][0], fork_a, wait_for_activation=True)
+                await announce_and_wait(runtimes[0], states[0], receivers[0][1], fork_b, wait_for_activation=False)
+                await announce_and_wait(runtimes[1], states[1], receivers[1][1], fork_b, wait_for_activation=True)
+                await announce_and_wait(runtimes[1], states[1], receivers[1][0], fork_a, wait_for_activation=False)
 
                 for state in states:
+                    deadline = asyncio.get_running_loop().time() + 8
+                    while state.utxos.tip() != (2, winner_hash):
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail("locked TCP receiver did not converge on the deterministic winning fork")
+                        await asyncio.sleep(0.01)
                     self.assertEqual(state.headers.chain.best_hash, winner_hash)
                     self.assertEqual(state.utxos.tip(), (2, winner_hash))
                     self.assertFalse(state.recovery_journal.pending())
