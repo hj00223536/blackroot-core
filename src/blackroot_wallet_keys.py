@@ -39,7 +39,7 @@ def base58check(payload: bytes) -> str:
     alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
     checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
     raw = payload + checksum
-    zeros = len(raw) - len(raw.lstrip(b"\\x00"))
+    zeros = len(raw) - len(raw.lstrip(b"\x00"))
     number = int.from_bytes(raw, "big")
     encoded = ""
     while number:
@@ -91,7 +91,7 @@ def write_encrypted_keystore(path: Path, secret: bytes, password: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(document, stream, indent=2)
-            stream.write("\\n")
+            stream.write("\n")
     except Exception:
         try:
             path.unlink()
