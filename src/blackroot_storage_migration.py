@@ -368,14 +368,32 @@ def plan_coordinated_schema_merge(
     }
 
 
+def _reject_sqlite_sidecars(source: Path) -> None:
+    """Reject SQLite files whose committed state may depend on external sidecars.
+
+    The pinned importer copies one file by descriptor. It must not silently
+    omit WAL commits or copy a database with an active rollback journal.
+    """
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(source) + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError(
+            f"source snapshot must be self-contained; SQLite sidecar is present: {sidecar}"
+        )
+
+
 def _pin_source_snapshot(
     source: Path, destination: Path, expected_identity: tuple[int, int]
 ) -> None:
-    """Copy one source from a pinned descriptor into a private immutable-work copy.
+    """Copy one self-contained source from a pinned descriptor into private storage.
 
     SQLite later reads only this private copy, never the caller-controlled path.
-    The path is checked against the opened inode both before and after copying.
+    The path is checked against the opened inode before and after copying.
     """
+    _reject_sqlite_sidecars(source)
     flags = os.O_RDONLY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -413,6 +431,9 @@ def _pin_source_snapshot(
             raise RuntimeError(f"source snapshot changed while pinning: {source}")
         if (after_path.st_dev, after_path.st_ino) != (opened.st_dev, opened.st_ino):
             raise RuntimeError(f"source snapshot path was replaced while pinning: {source}")
+        # A WAL/rollback sidecar appearing during the copy means the copied
+        # main database may not represent the committed source state.
+        _reject_sqlite_sidecars(source)
     finally:
         os.close(descriptor)
 
@@ -1037,6 +1058,12 @@ def snapshot_legacy_node_databases(
     # A running BLACKROOT writer using the normal locked lifecycle therefore
     # makes this offline snapshot fail closed instead of producing a mixed-time set.
     source_directories = sorted({path.parent for path in sources.values()}, key=str)
+    destination_directory = Path(snapshot_directory).expanduser().resolve(strict=True)
+    if destination_directory in source_directories:
+        raise ValueError(
+            "snapshot directory must differ from every source data directory "
+            "to avoid acquiring the same data-directory lock twice"
+        )
     from contextlib import ExitStack
     with ExitStack() as source_locks:
         for source_directory in source_directories:
