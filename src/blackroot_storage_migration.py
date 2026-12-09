@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -207,14 +208,21 @@ def inspect_legacy_node_databases(
     recovery_journal_path: str | Path,
 ) -> dict:
     """Inspect legacy files without changing them; reject aliases and unsafe inputs."""
+    # Keep the final path component intact so lstat can reject symlinks
+    # instead of silently inspecting their targets.
     supplied = {
-        "header": Path(header_path).expanduser().resolve(strict=True),
-        "utxo": Path(utxo_path).expanduser().resolve(strict=True),
-        "journal": Path(recovery_journal_path).expanduser().resolve(strict=True),
+        "header": Path(header_path).expanduser().absolute(),
+        "utxo": Path(utxo_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_path).expanduser().absolute(),
     }
+    identities = {}
     for kind, path in supplied.items():
-        if not path.is_file():
-            raise ValueError(f"{kind} database path is not a regular file: {path}")
+        source_stat = path.lstat()
+        if not stat.S_ISREG(source_stat.st_mode):
+            raise ValueError(
+                f"{kind} database path must be a regular non-symlink file: {path}"
+            )
+        identities[kind] = (source_stat.st_dev, source_stat.st_ino)
 
     items = list(supplied.items())
     for index, (name, path) in enumerate(items):
@@ -223,6 +231,16 @@ def inspect_legacy_node_databases(
                 raise ValueError(
                     f"{name} and {other_name} source paths refer to the same file"
                 )
+
+    # Recheck each directory entry immediately before opening it for
+    # inspection; this detects path replacement during the alias checks.
+    for kind, path in supplied.items():
+        current = path.lstat()
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or (current.st_dev, current.st_ino) != identities[kind]
+        ):
+            raise RuntimeError(f"{kind} database path changed during preflight: {path}")
 
     reports = {
         kind: _inspect_database(path, kind)
@@ -350,7 +368,120 @@ def plan_coordinated_schema_merge(
     }
 
 
+def _reject_sqlite_sidecars(source: Path) -> None:
+    """Reject SQLite files whose committed state may depend on external sidecars.
+
+    The pinned importer copies one file by descriptor. It must not silently
+    omit WAL commits or copy a database with an active rollback journal.
+    """
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(source) + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError(
+            f"source snapshot must be self-contained; SQLite sidecar is present: {sidecar}"
+        )
+
+
+def _pin_source_snapshot(
+    source: Path, destination: Path, expected_identity: tuple[int, int]
+) -> None:
+    """Copy one self-contained source from a pinned descriptor into private storage.
+
+    SQLite later reads only this private copy, never the caller-controlled path.
+    The path is checked against the opened inode before and after copying.
+    """
+    _reject_sqlite_sidecars(source)
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(source, flags)
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError(f"source snapshot is not a regular file: {source}")
+        current = os.stat(source, follow_symlinks=False)
+        opened_identity = (opened.st_dev, opened.st_ino)
+        if opened_identity != expected_identity:
+            raise RuntimeError(f"source snapshot identity changed before pinning: {source}")
+        if (current.st_dev, current.st_ino) != opened_identity:
+            raise RuntimeError(f"source snapshot identity changed before pinning: {source}")
+        with os.fdopen(os.dup(descriptor), "rb") as src, destination.open("xb") as dst:
+            os.chmod(destination, 0o600)
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+            dst.flush()
+            os.fsync(dst.fileno())
+        after_fd = os.fstat(descriptor)
+        after_path = os.stat(source, follow_symlinks=False)
+        identity = (
+            opened.st_dev, opened.st_ino, opened.st_size,
+            opened.st_mtime_ns, opened.st_ctime_ns,
+        )
+        after_identity = (
+            after_fd.st_dev, after_fd.st_ino, after_fd.st_size,
+            after_fd.st_mtime_ns, after_fd.st_ctime_ns,
+        )
+        if identity != after_identity:
+            raise RuntimeError(f"source snapshot changed while pinning: {source}")
+        if (after_path.st_dev, after_path.st_ino) != (opened.st_dev, opened.st_ino):
+            raise RuntimeError(f"source snapshot path was replaced while pinning: {source}")
+        # A WAL/rollback sidecar appearing during the copy means the copied
+        # main database may not represent the committed source state.
+        _reject_sqlite_sidecars(source)
+    finally:
+        os.close(descriptor)
+
+
 def import_snapshot_set_to_coordinated_database(
+    header_snapshot_path: str | Path,
+    utxo_snapshot_path: str | Path,
+    recovery_journal_snapshot_path: str | Path,
+    destination_path: str | Path,
+    *,
+    batch_size: int = 512,
+    adjusted_time_provider=None,
+    identity_binding: DatabaseIdentityBinding | None = None,
+) -> dict:
+    """Import from private copies made through pinned source descriptors."""
+    # Keep the final path component intact: resolve() would follow a caller-
+    # supplied symlink before O_NOFOLLOW can reject it.
+    original = {
+        "header": Path(header_snapshot_path).expanduser().absolute(),
+        "utxo": Path(utxo_snapshot_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_snapshot_path).expanduser().absolute(),
+    }
+    source_stats = {
+        kind: os.stat(path, follow_symlinks=False)
+        for kind, path in original.items()
+    }
+    if any(not stat.S_ISREG(item.st_mode) for item in source_stats.values()):
+        raise ValueError("source snapshot paths must be regular files, not symlinks")
+    if len({(item.st_dev, item.st_ino) for item in source_stats.values()}) != 3:
+        raise ValueError("source snapshot paths must refer to three distinct files")
+    with tempfile.TemporaryDirectory(prefix="blackroot-pinned-sources-") as private_dir:
+        private = Path(private_dir)
+        os.chmod(private, 0o700)
+        pinned = {}
+        for kind, source in original.items():
+            target = private / f"{kind}.sqlite"
+            expected = source_stats[kind]
+            _pin_source_snapshot(source, target, (expected.st_dev, expected.st_ino))
+            pinned[kind] = target
+        return _import_snapshot_set_to_coordinated_database(
+            pinned["header"], pinned["utxo"], pinned["journal"], destination_path,
+            batch_size=batch_size,
+            adjusted_time_provider=adjusted_time_provider,
+            identity_binding=identity_binding,
+        )
+
+
+def _import_snapshot_set_to_coordinated_database(
     header_snapshot_path: str | Path,
     utxo_snapshot_path: str | Path,
     recovery_journal_snapshot_path: str | Path,
@@ -779,9 +910,15 @@ def create_consistent_sqlite_snapshot(
     backup API captures a consistent database image, including committed WAL
     content visible to the read-only source connection.
     """
-    source = Path(source_path).expanduser().resolve(strict=True)
-    if not source.is_file():
-        raise ValueError(f"source database is not a regular file: {source}")
+    # Preserve the final path component: resolve() follows symlinks and
+    # would make a caller-supplied symlink appear to be an ordinary file.
+    source = Path(source_path).expanduser().absolute()
+    source_stat = source.lstat()
+    if not stat.S_ISREG(source_stat.st_mode):
+        raise ValueError(
+            f"source database must be a regular non-symlink file: {source}"
+        )
+    source_identity = (source_stat.st_dev, source_stat.st_ino)
 
     requested = Path(snapshot_path).expanduser()
     parent = requested.parent.resolve(strict=True)
@@ -800,6 +937,15 @@ def create_consistent_sqlite_snapshot(
         # path. This prevents a concurrent BLACKROOT writer from racing the
         # SQLite open or replacing the reserved name between O_EXCL and use.
         destination_lock = DataDirectoryLock(parent).acquire()
+        # Recheck the caller path after acquiring the destination lock so a
+        # replacement between initial validation and snapshot setup fails closed.
+        current_source_stat = source.lstat()
+        if (
+            not stat.S_ISREG(current_source_stat.st_mode)
+            or (current_source_stat.st_dev, current_source_stat.st_ino)
+            != source_identity
+        ):
+            raise RuntimeError(f"source database identity changed before snapshot: {source}")
         descriptor = os.open(
             destination,
             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
@@ -818,6 +964,18 @@ def create_consistent_sqlite_snapshot(
         source_db.execute("PRAGMA query_only=ON")
         snapshot_db = sqlite3.connect(str(destination), timeout=10.0)
         source_db.backup(snapshot_db, pages=256, sleep=0.05)
+
+        # The backup API copies the SQLite header, including WAL journal mode.
+        # A snapshot handed to the descriptor-pinning importer must be a
+        # self-contained main database file, never a main file plus live WAL.
+        checkpoint = snapshot_db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if checkpoint and checkpoint[0] != 0:
+            raise RuntimeError(f"snapshot WAL checkpoint remained busy: {checkpoint!r}")
+        if checkpoint and checkpoint[1] >= 0 and checkpoint[2] < checkpoint[1]:
+            raise RuntimeError(f"snapshot WAL checkpoint was incomplete: {checkpoint!r}")
+        journal_mode = snapshot_db.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if not journal_mode or str(journal_mode[0]).lower() != "delete":
+            raise RuntimeError(f"snapshot could not be converted to a self-contained DELETE journal: {journal_mode!r}")
 
         integrity = snapshot_db.execute("PRAGMA integrity_check").fetchall()
         if integrity != [("ok",)]:
@@ -884,68 +1042,112 @@ def snapshot_legacy_node_databases(
     The destination directory must already exist and none of the three output
     names may exist. If any step fails, only snapshots created by this call
     are removed.
+
+    Acquiring the canonical source-directory locks creates or updates the
+    persistent .blackroot-node.lock file in each source directory. Source
+    directories must satisfy DataDirectoryLock private ownership/permission
+    requirements. source_files_modified refers only to the three source
+    SQLite database files; it does not mean the containing directories are
+    untouched. Advisory locks coordinate only cooperating BLACKROOT processes
+    and cannot stop legacy or external writers that ignore them.
     """
-    source_report = inspect_legacy_node_databases(
-        header_path, utxo_path, recovery_journal_path
-    )
-    directory = Path(snapshot_directory).expanduser().resolve(strict=True)
-    if not directory.is_dir():
-        raise ValueError(f"snapshot destination is not a directory: {directory}")
-
+    # Preserve each final path component until lstat has rejected symlinks.
+    # resolve() here would silently turn a caller-supplied symlink into its target.
     sources = {
-        "header": Path(header_path).expanduser().resolve(strict=True),
-        "utxo": Path(utxo_path).expanduser().resolve(strict=True),
-        "journal": Path(recovery_journal_path).expanduser().resolve(strict=True),
+        "header": Path(header_path).expanduser().absolute(),
+        "utxo": Path(utxo_path).expanduser().absolute(),
+        "journal": Path(recovery_journal_path).expanduser().absolute(),
     }
-    destinations = {
-        kind: directory / f"blackroot-{kind}-snapshot.sqlite"
-        for kind in ("header", "utxo", "journal")
-    }
+    source_identities = {}
+    for kind, path in sources.items():
+        source_stat = path.lstat()
+        if not stat.S_ISREG(source_stat.st_mode):
+            raise ValueError(f"{kind} source database must be a regular non-symlink file: {path}")
+        source_identities[kind] = (source_stat.st_dev, source_stat.st_ino)
 
-    for kind, destination in destinations.items():
-        if destination.exists():
-            raise FileExistsError(
-                f"{kind} snapshot already exists: {destination}"
-            )
-        if destination.resolve(strict=False) in sources.values():
-            raise ValueError(f"{kind} snapshot aliases a source database")
-
-    created = []
-    try:
-        reports = {}
-        for kind in ("header", "utxo", "journal"):
-            reports[kind] = create_consistent_sqlite_snapshot(
-                sources[kind], destinations[kind]
-            )
-            created.append(destinations[kind])
-
-        snapshot_report = validate_snapshot_set_consistency(
-            destinations["header"],
-            destinations["utxo"],
-            destinations["journal"],
-            adjusted_time_provider=adjusted_time_provider,
+    # Acquire every source directory's canonical node lock before inspection
+    # and retain it until all three SQLite backups and cross-store checks finish.
+    # A running BLACKROOT writer using the normal locked lifecycle therefore
+    # makes this offline snapshot fail closed instead of producing a mixed-time set.
+    source_directories = sorted({path.parent.resolve(strict=True) for path in sources.values()}, key=str)
+    destination_directory = Path(snapshot_directory).expanduser().resolve(strict=True)
+    if destination_directory in source_directories:
+        raise ValueError(
+            "snapshot directory must differ from every source data directory "
+            "to avoid acquiring the same data-directory lock twice"
         )
-        return {
-            "status": "snapshots_validated",
-            "migration_performed": False,
-            "source_files_modified": False,
-            "source_preflight": source_report,
-            "snapshots": reports,
-            "snapshot_preflight": snapshot_report,
-        }
-    except BaseException:
-        for path in created:
-            for candidate in (
-                path,
-                Path(str(path) + "-wal"),
-                Path(str(path) + "-shm"),
-                Path(str(path) + "-journal"),
+    from contextlib import ExitStack
+    with ExitStack() as source_locks:
+        for source_directory in source_directories:
+            source_locks.enter_context(DataDirectoryLock(source_directory))
+
+        # Re-check the original directory entries after acquiring locks. This
+        # detects replacement between initial lstat and lock acquisition.
+        for kind, path in sources.items():
+            current = path.lstat()
+            if (
+                not stat.S_ISREG(current.st_mode)
+                or (current.st_dev, current.st_ino) != source_identities[kind]
             ):
-                try:
-                    candidate.unlink()
-                except FileNotFoundError:
-                    pass
-        raise
+                raise RuntimeError(f"{kind} source database path changed before snapshot: {path}")
+
+        source_report = inspect_legacy_node_databases(
+            sources["header"], sources["utxo"], sources["journal"]
+        )
+        directory = Path(snapshot_directory).expanduser().resolve(strict=True)
+        if not directory.is_dir():
+            raise ValueError(f"snapshot destination is not a directory: {directory}")
+
+        destinations = {
+            kind: directory / f"blackroot-{kind}-snapshot.sqlite"
+            for kind in ("header", "utxo", "journal")
+        }
+        for kind, destination in destinations.items():
+            if destination.exists():
+                raise FileExistsError(
+                    f"{kind} snapshot already exists: {destination}"
+                )
+            if destination.resolve(strict=False) in sources.values():
+                raise ValueError(f"{kind} snapshot aliases a source database")
+
+        created = []
+        try:
+            reports = {}
+            for kind in ("header", "utxo", "journal"):
+                reports[kind] = create_consistent_sqlite_snapshot(
+                    sources[kind], destinations[kind]
+                )
+                created.append(destinations[kind])
+
+            snapshot_report = validate_snapshot_set_consistency(
+                destinations["header"],
+                destinations["utxo"],
+                destinations["journal"],
+                adjusted_time_provider=adjusted_time_provider,
+            )
+            return {
+                "status": "snapshots_validated",
+                "migration_performed": False,
+                "source_files_modified": False,
+                "source_lock_files_created_or_updated": True,
+                "source_quiescence": "source_data_directory_locks_held",
+                "source_preflight": source_report,
+                "snapshots": reports,
+                "snapshot_preflight": snapshot_report,
+            }
+        except BaseException:
+            for path in created:
+                for candidate in (
+                    path,
+                    Path(str(path) + "-wal"),
+                    Path(str(path) + "-shm"),
+                    Path(str(path) + "-journal"),
+                ):
+                    try:
+                        candidate.unlink()
+                    except FileNotFoundError:
+                        pass
+            raise
 
 
 def validate_snapshot_set_consistency(

@@ -519,6 +519,38 @@ Path(result).write_text(outcome)
         reopened = UTXOStore(path, _allow_standalone=True)
         self.assertEqual(reopened.tip(), (1, self.old_one.header.hash))
 
+    def test_monetary_replay_accepts_valid_active_side_branch_before_reorg(self):
+        report = self.store.verify_monetary_integrity(
+            self.headers,
+            expected_genesis_hash=self.genesis.header.hash,
+        )
+        self.assertEqual(report["height"], 1)
+        self.assertEqual(report["tip_hash"], self.old_one.header.hash.hex())
+        self.assertEqual(self.store.tip(), (1, self.old_one.header.hash))
+
+    def test_coordinator_store_rejects_unchecked_mutation_entry_points(self):
+        path = Path(self.temp.name) / "unchecked-api-boundary.sqlite"
+        active_headers = HeaderChain(
+            POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000
+        )
+        active_headers.add(self.old_one.header)
+        with SQLiteTransactionCoordinator(path) as coordinator:
+            with coordinator.transaction() as connection:
+                store = UTXOStore(path, connection=connection, _allow_standalone=True)
+                with self.assertRaisesRegex(RuntimeError, "direct connect_block is disabled"):
+                    store.connect_block(self.genesis, 0)
+                with self.assertRaisesRegex(RuntimeError, "direct reorganize is disabled"):
+                    store.reorganize((), (self.genesis,))
+                self.assertEqual(
+                    store.connect_validated_block(self.genesis, 0, active_headers), 0
+                )
+                self.assertEqual(
+                    store.connect_validated_block(self.old_one, 1, active_headers), 0
+                )
+        reopened = UTXOStore(path, _allow_standalone=True)
+        self.assertEqual(reopened.tip(), (1, self.old_one.header.hash))
+        reopened.verify_integrity()
+
     def test_disconnect_tip_uses_coordinator_outer_transaction(self):
         path = Path(self.temp.name) / "coordinated-disconnect.sqlite"
         active_headers = HeaderChain(POW_LIMIT, self.genesis.header, adjusted_time_provider=lambda: 1_000_000)
