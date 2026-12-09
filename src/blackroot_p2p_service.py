@@ -128,7 +128,20 @@ class P2PSyncService:
                 from .blackroot_blocks import Block
                 block_hash = Block.deserialize(payload).header.hash
                 if self.reorg.pool.assigned_peer(block_hash) == peer:
-                    self.reorg.accept_block(peer, payload)
+                    try:
+                        self.reorg.accept_block(peer, payload)
+                    except Exception:
+                        # A malformed body is rejected before its assignment is
+                        # completed; accept_block records that source as tried.
+                        # A later consensus/UTXO rejection happens after the body
+                        # assignment was completed and must not trigger a redownload.
+                        if self.reorg.body_source_was_rejected(block_hash, peer):
+                            alternatives = self._peers()
+                            alternatives.pop(peer, None)
+                            await self.reorg.retry_released_bodies(
+                                (block_hash,), alternatives
+                            )
+                        raise
                 elif self.blocks.pool.assigned_peer(block_hash) == peer:
                     self.blocks.accept_block(peer, payload)
                     # Completing genesis may turn on ordered body sync for
