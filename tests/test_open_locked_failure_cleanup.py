@@ -57,6 +57,45 @@ class OpenLockedFailureCleanupTests(unittest.TestCase):
             finally:
                 probe.release()
 
+    def test_node_state_initialization_failure_closes_coordinator_and_releases_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "node-data"
+            data_dir.mkdir(mode=0o700)
+            data_dir.chmod(0o700)
+            database = data_dir / "node.sqlite"
+            genesis = mined_block(0, ZERO_HASH, 1)
+            identity = DatabaseIdentityBinding(
+                schema_version=UTXOStore.SCHEMA_VERSION,
+                network_id=bytes.fromhex("42" * 32),
+                message_magic=bytes.fromhex("a1b2c3d4"),
+                protocol_version=2,
+                genesis_hash=genesis.header.hash,
+                pow_limit=POW_LIMIT,
+            )
+
+            # Fail after SQLite __enter__ succeeds and initialization begins.
+            with patch(
+                "src.blackroot_node_state.PersistentNodeState._verify_persistent_tip",
+                side_effect=RuntimeError("simulated state initialization failure"),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "simulated state initialization failure"
+                ):
+                    PersistentNodeState.open_locked(
+                        data_dir,
+                        database,
+                        POW_LIMIT,
+                        genesis.header,
+                        identity_binding=identity,
+                    )
+
+            # open_locked must release ownership after coordinator cleanup.
+            probe = DataDirectoryLock(data_dir).acquire()
+            try:
+                self.assertTrue(probe.is_held)
+            finally:
+                probe.release()
+
 
 if __name__ == "__main__":
     unittest.main()
