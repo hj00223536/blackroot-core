@@ -222,5 +222,42 @@ class TrustCheckpointStoreTests(unittest.TestCase):
             self.assertEqual(current[3], DIGEST_1)
 
 
+    def test_restored_snapshot_can_look_valid_against_rolled_back_local_pin(self):
+        """A local snapshot cannot prove freshness without independent evidence."""
+        backup_path = Path(self.temp.name) / "old-local-pin.sqlite"
+
+        with TrustCheckpointStore(self.path) as store:
+            store.initialize(
+                network_id=NETWORK, sequence=1, config_digest=DIGEST_1
+            )
+
+        # Capture a self-consistent old local state.
+        with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(backup_path)) as backup:
+            source.backup(backup)
+
+        with TrustCheckpointStore(self.path) as store:
+            store.advance(
+                network_id=NETWORK,
+                expected_current_sequence=1,
+                expected_current_digest=DIGEST_1,
+                new_sequence=2,
+                new_config_digest=DIGEST_2,
+                new_previous_config_digest=DIGEST_1,
+            )
+
+        # An attacker able to restore the local DB can also restore its old pin.
+        shutil.copy2(backup_path, self.path)
+
+        with TrustCheckpointStore(self.path) as restored:
+            self.assertEqual(restored.current(), (NETWORK, 1, DIGEST_1, None))
+            # This succeeds because the caller supplied the rolled-back values.
+            # It is a documented limitation, not evidence of rollback resistance.
+            restored.verify_current(
+                network_id=NETWORK,
+                expected_sequence=1,
+                expected_config_digest=DIGEST_1,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
