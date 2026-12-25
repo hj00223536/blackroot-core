@@ -4,7 +4,7 @@ on:
   push:
     branches: ['**']
   pull_request:
-    branches: [main, feat/locked-database-identity-lifecycle]
+    branches: [main, feat/locked-database-identity-lifecycle, security/storage-utxo-boundary-integration]
 
 concurrency:
   group: reference-tests-${{ github.event.pull_request.number || github.ref }}
