@@ -11,6 +11,7 @@ from src.blackroot_node_state import PersistentNodeState
 from src.blackroot_transactions import OutPoint, Transaction, TxInput, TxOutput, merkle_root
 from src.blackroot_utxo_db import UTXOStore
 from src.blackroot_database_identity import DatabaseIdentityBinding
+from src.blackroot_data_dir_lock import DataDirectoryLock
 
 
 BITS = 0x207FFFFF
@@ -126,6 +127,28 @@ class PersistentNodeStateTests(unittest.TestCase):
                 require_authenticated_bootstrap=True,
             )
 
+    def test_coordinated_empty_state_rejects_unauthenticated_bootstrap_by_default(self):
+        database = self.root / "empty-bootstrap-coordinated.sqlite"
+        seed_state = self.coordinated_state(database)
+        seed_state.close()
+        UTXOStore(database, _allow_standalone=True).add_genesis_output(
+            OutPoint(bytes.fromhex("68" * 32), 0),
+            TxOutput(1, b"unverified-empty-chain-bootstrap"),
+        )
+        # The default coordinated open must not bypass the strict monetary
+        # gate merely because no persisted block tip exists yet.
+        with self.assertRaisesRegex(
+            RuntimeError, "authenticated bootstrap manifest verification is unavailable"
+        ):
+            PersistentNodeState.open_coordinated(
+                database,
+                POW_LIMIT,
+                self.genesis_block.header,
+                data_dir=self.root,
+                identity_binding=self.database_identity_binding(),
+                adjusted_time_provider=lambda: 1_000_000,
+            )
+
     def test_strict_bootstrap_policy_is_enforced_by_locked_open_and_releases_lock(self):
         data_dir = self.root / "strict-locked"
         data_dir.mkdir(mode=0o700)
@@ -157,15 +180,11 @@ class PersistentNodeStateTests(unittest.TestCase):
                 require_authenticated_bootstrap=True,
             )
         # A failed strict open must not strand the exclusive directory lock.
-        reopened = PersistentNodeState.open_locked(
-            data_dir,
-            database,
-            POW_LIMIT,
-            self.genesis_block.header,
-            adjusted_time_provider=lambda: 1_000_000,
-                identity_binding=self.database_identity_binding(),
-        )
-        reopened.close()
+        # The database remains intentionally invalid, so probe lock ownership
+        # directly rather than attempting a second node open.
+        probe_lock = DataDirectoryLock(data_dir).acquire()
+        self.assertTrue(probe_lock.is_held)
+        probe_lock.release()
 
     def test_strict_bootstrap_policy_accepts_empty_coordinated_state(self):
         state = PersistentNodeState.open_coordinated(
@@ -446,16 +465,19 @@ class PersistentNodeStateTests(unittest.TestCase):
                 state.add_header(block.header)
                 state.archive_block_body(block)
 
-            original_reorganize = state.utxos.reorganize
+            original_reorganize = state.utxos._reorganize_unchecked
 
             def fail_after_full_utxo_switch(disconnect_hashes, connect_blocks, **kwargs):
                 result = original_reorganize(disconnect_hashes, connect_blocks, **kwargs)
                 raise RuntimeError("injected failure after replacement branch writes")
 
-            state.utxos.reorganize = fail_after_full_utxo_switch
+            # The coordinator's validated reorg path deliberately bypasses the
+            # public offline-only reorganize() guard and reaches this internal
+            # mutation primitive. Inject the fault at the actual write boundary.
+            state.utxos._reorganize_unchecked = fail_after_full_utxo_switch
             with self.assertRaisesRegex(RuntimeError, "after replacement branch writes"):
                 state.reorganize_best()
-            state.utxos.reorganize = original_reorganize
+            state.utxos._reorganize_unchecked = original_reorganize
 
             self.assertEqual(state.utxos.tip(), original_tip)
             self.assertEqual(state.utxos.count(), original_count)

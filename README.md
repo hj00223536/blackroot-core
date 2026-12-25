@@ -4,7 +4,7 @@
 
 BLACKROOT is an experimental independent UTXO-chain design. This repository contains reference consensus helpers and prototype components. It is not a production full node, wallet, miner, explorer, audited protocol, or public mainnet.
 
-## Owner-approved monetary design
+## Provisional monetary design (founder allocation not finalized)
 
 - Native coin name: BLACKROOT
 - Ticker: BRT (provisional; availability and trademark status not established)
@@ -13,11 +13,11 @@ BLACKROOT is an experimental independent UTXO-chain design. This repository cont
 - Target block interval: 600 seconds (provisional)
 - Difficulty adjustment interval: 2,016 blocks; normative boundary behavior is not finalized
 - Monetary precision: 100,000,000 atomic units per BRT
-- Founder genesis allocation: 20,000,000 BRT, intended to be spendable and not time-locked
-- Mining allocation: 20,000,000 BRT, scheduled at 10 BRT per block for heights 1 through 2,000,000 inclusive
-- Maximum proposed supply: 40,000,000 BRT
+- Founder allocation: a 20,000,000 BRT allocation has been discussed as a proposal, but its exact authorization, locking script, and genesis inclusion are **not finalized or approved**.
+- Mining subsidy proposal: 10 BRT per block for heights 1 through 2,000,000 inclusive (20,000,000 BRT total if this schedule is ultimately frozen).
+- Maximum proposed supply: 40,000,000 BRT, conditional on final approval of the founder allocation and mining schedule.
 
-The owner-approved subsidy schedule is integrated into the reference consensus helper and is undergoing CI validation. The founder allocation has **not** yet been created in a spendable genesis output. The 40,000,000 BRT limit is not a claim that this amount currently exists or is held in a wallet.
+The mining subsidy helper is present in the reference implementation. This does not freeze the complete monetary policy. The current genesis candidate has no spendable founder output, and no founder balance or wallet has been created. The proposed 40,000,000 BRT limit is not a claim that this amount currently exists or is held in a wallet.
 
 ## Repository map
 
