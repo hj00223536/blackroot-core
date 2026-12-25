@@ -3,14 +3,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.blackroot_blocks import Block
 from src.blackroot_chain import ZERO_HASH
 from src.blackroot_consensus import decode_compact_target
 from src.blackroot_data_dir_lock import DataDirectoryLock
 from src.blackroot_database_identity import DatabaseIdentityBinding
 from src.blackroot_node_state import PersistentNodeState
-from src.blackroot_transactions import Transaction, TxInput, TxOutput, OutPoint
-from src.blackroot_blocks import COINBASE_INDEX, ZERO_TXID
 from src.blackroot_utxo_db import UTXOStore
 from tests.test_reorg_atomicity import mined_block
 
