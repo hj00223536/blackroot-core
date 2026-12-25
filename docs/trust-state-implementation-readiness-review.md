@@ -1,75 +1,71 @@
 # BLACKROOT trust-state persistence implementation-readiness review
 
-**Status: SOURCE REVIEW ONLY. No trust-state persistence code is implemented by this review. No external pin authority is selected. No trust activation, Genesis issuance, Testnet, or Mainnet is authorized.**
+**Status: BOUNDED SOURCE REVIEW. A local SQLite checkpoint primitive exists, but it is not integrated with node startup or authenticated external policy. No external pin authority is selected. No trust activation, Genesis issuance, public Testnet, or Mainnet is authorized.**
 
 ## 1. Scope
 
-This review compares the trust-state persistence proposal with the current repository primitives. It is a bounded source inspection, not an independent security audit and not a claim that the inspected modules are production-ready.
+This review checks the current source paths for data-directory ownership, SQLite transaction ownership, trust checkpoint persistence, Genesis authorization composition, and Genesis initialization. It is not an independent security audit or a claim of production readiness.
 
-## 2. Existing primitives observed
+## 2. Current source findings
 
-### Data-directory lock
+### Node data-directory lifecycle
 
-`src/blackroot_data_dir_lock.py` provides an exclusive non-blocking POSIX `flock` on `.blackroot-node.lock`, creates the data directory, writes the owning PID, and fsyncs the lock file. It deliberately leaves the lock file in place to avoid split-lock races. The lock is advisory and only coordinates processes that use the same locking convention.
+`src/blackroot_node_state.py` provides `PersistentNodeState.open_locked(...)`. It acquires `DataDirectoryLock` before opening the coordinated SQLite database, requires the database to be directly inside the resolved data directory, checks the database and SQLite sidecars for unsafe file types/ownership/hard links, requires an explicit database identity binding, and retains the lock until `close()`.
 
-The current `PersistentNodeState` constructor in `src/blackroot_node_state.py` does not acquire or require a `DataDirectoryLock`. Therefore the existence of the lock class does not prove that every node-state or future trust-state access is serialized under it. Integration must be explicit and tested; do not infer lock ownership from a data-directory path.
+The coordinated constructor requires a held lock and an identity binding. `open_coordinated(...)` delegates to `open_locked(...)`; it is not an unlocked bypass. The loopback-only local CLI in `src/blackroot_node.py` calls `open_locked(...)` and requests authenticated-bootstrap enforcement.
+
+This is meaningful process-ownership hardening, not a complete production lifecycle proof. The lock is POSIX advisory `flock`; legacy standalone compatibility remains available only through an explicit opt-in path. All future production entry points must use the locked lifecycle, and each new entry point needs a bypass test.
 
 ### SQLite transaction coordinator
 
-`src/blackroot_sqlite.py` currently:
+`src/blackroot_sqlite.py` supplies the node-owned SQLite transaction boundary, including a restricted connection facade, explicit `BEGIN IMMEDIATE`, one commit on success, rollback on failure, WAL handling, foreign-key enforcement, busy timeout, and `synchronous=FULL`.
 
-- opens a SQLite connection;
-- enables foreign keys and a busy timeout;
-- enables WAL mode, retrying a locked journal-mode transition;
-- sets `PRAGMA synchronous = FULL`;
-- exposes a restricted connection facade that blocks store-level commit, rollback, close, and executescript;
-- uses explicit `BEGIN IMMEDIATE`, commits once on success, and rolls back on exceptional exit.
+These properties do not authenticate a release policy, prevent restoration of an old complete database snapshot, establish owner identity, or prove physical power-loss behavior on every filesystem/device.
 
-These are useful transactional building blocks. They do not authenticate an external policy, prevent restoration of an old database snapshot, establish owner identity, or prove power-loss guarantees for every filesystem/device. The coordinator also does not itself acquire the data-directory process lock.
+### Local trust checkpoint
 
-### Node state
+`src/blackroot_trust_checkpoint.py` implements `TrustCheckpointStore` using its own SQLite connection. It checks local network/sequence/digest/predecessor transitions, rejects stale concurrent writers, and can compare the stored row with expected sequence/digest values supplied by its caller.
 
-`PersistentNodeState` can use the coordinated SQLite connection for headers, UTXOs, and the recovery journal. Its current startup path verifies selected persistent state and reconciles the recovery journal, but it has no trust-state table, external-policy verifier, or trust-state rollback check.
+The module documentation correctly states that this is not rollback-resistant against an attacker able to restore or replace its database/filesystem snapshot. The store is not wired into `PersistentNodeState` or the node startup path, does not use the node-owned transaction connection, and does not authenticate the expected values. It must not be treated as the external anti-rollback mechanism.
 
-## 3. Blocking integration gaps
+### Genesis authorization composition
 
-Before implementing persistent trust state, the project must resolve and test all of the following:
+`src/blackroot_genesis_authorization.py` composes manifest validation, trust-configuration validation, and detached Ed25519 approval verification. Its expected network/constants and trust pins are caller-supplied parameters. The module explicitly says it does not establish the provenance of those pins, write persistent state, or authorize issuance.
 
-1. **Lock ownership contract:** decide whether a higher-level node lifecycle object owns the data-directory lock or whether a dedicated locked-state factory does. Avoid acquiring the same lock recursively in multiple constructors. Make it impossible for trust-state read/write paths to run without the required lock.
-2. **Data-directory identity:** derive the SQLite database and lock location from one canonical resolved data directory; reject path aliases and unsafe placement outside that directory.
-3. **Transaction ownership:** trust-state acceptance must use the same node-owned SQLite transaction boundary as its dependent state, or a separately justified atomic protocol. A store must never commit independently when given a coordinator-owned connection.
-4. **External policy verification:** the acceptance API must receive an authenticated, fresh policy result from a separately selected mechanism. Raw caller-supplied digest/sequence values are not sufficient.
-5. **Startup order:** acquire lock, authenticate current external policy, validate persisted trust state, compare sequence/digest/predecessor, then expose trust-dependent functionality. Missing or unverifiable external evidence must fail closed.
-6. **Rollback test:** restore a byte-for-byte old database backup while the external pin remains newer and prove that startup rejects it. A local-only test cannot demonstrate external anti-rollback.
-7. **Fault testing:** add subprocess crash tests around the trust-state transaction, competing process tests, corrupt/truncated database tests, disk-full/permission fault injection, and reopen checks. Process-exit tests do not equal physical power-loss certification.
-8. **Operational recovery:** define independently authorized recovery for lost/corrupt state and compromised policy signers. Never silently reset the sequence or accept the local backup as current authority.
+A successful `VerifiedGenesisAuthorization` result means only that the supplied documents agree with the supplied expected values. It is not an issuance capability and does not prove that the caller's pins came from an authenticated, current release authority.
 
-## 4. Recommended implementation boundary
+### Genesis initialization record
 
-Do not add a trust-state persistence table or API until the external release-policy distribution model, authentication, freshness, quorum, and recovery governance have been selected and independently reviewed.
+`src/blackroot_genesis_initialization_record.py` builds and validates a deterministic integrity snapshot. It performs no database writes, does not prove atomicity or immutability, and is not an issuance authorization. No one-time atomic production initializer is established by this module.
 
-After that decision, implement in small stages:
+## 3. Remaining blocking gaps
 
-- a versioned immutable validated-policy result type whose provenance cannot be forged by passing arbitrary raw values through the public acceptance API;
-- a lock-enforced node lifecycle boundary;
-- a trust-state schema and explicit transactional transition;
-- startup comparison with external policy;
-- adversarial and crash-recovery tests;
-- independent review before any trust-dependent activation.
+1. **External authority:** select and independently review who controls release-policy pins, signer identity, quorum, key custody, rotation, revocation, emergency suspension, and recovery. No owner trust anchor or witness membership may be invented in code.
+2. **Freshness and anti-rollback:** define how a node independently learns the current policy sequence/digest and detects a restored local snapshot. A local SQLite row, signed stale policy, or peer response is insufficient by itself.
+3. **Witness protocol:** if witnesses are selected, specify fresh challenge binding, canonical signed bytes, witness identity/version, monotonic durable state, quorum, equivocation evidence, outage behavior, and recovery. No quorum threshold is approved.
+4. **Node lifecycle integration:** only after the external protocol is approved, integrate verification into a mandatory locked startup lifecycle. Fail closed before trust-dependent functionality if external evidence is absent, stale, conflicting, or unverifiable.
+5. **Transaction boundary:** design trust-state persistence to use the node-owned SQLite transaction boundary or a separately justified atomic protocol. Do not bolt the current standalone `TrustCheckpointStore` onto coordinated state without redesign.
+6. **Genesis activation:** require an integrated semantic package verifier, authenticated policy result, independent consensus evidence, human release approval, and a reviewed one-time atomic initializer. Current composition helpers do not provide this end-to-end boundary.
+7. **Adversarial tests:** cover restored old node and witness backups while external evidence remains newer, nonce replay/reuse, signature mutation, stale signed policy, equivocation, quorum loss, split brain, crash boundaries, corruption, disk-full/permission failures, key rotation/revocation, and cross-language signed-byte vectors.
+8. **Operational review:** define backup/restore controls, incident response, monitoring, trusted time, privacy, and deployment ownership. Passing process tests is not physical power-loss certification or an independent audit.
 
-The type boundary alone is not cryptographic authentication. It must be constructed only by the verified external-policy layer, and the trust root for that layer must be independently established.
+## 4. Safe implementation sequence
 
-## 5. Current conclusion
+Do not add production trust-state tables, network witness endpoints, owner keys, Genesis issuance, or public listeners until governance has approved the external authority and protocol.
 
-The repository has reusable POSIX locking and SQLite transaction primitives, but they are not yet wired into a mandatory trust-state lifecycle. The safe next step is to settle external policy authority and lock ownership, not to create a local sequence counter that could be mistaken for rollback resistance.
+After that decision:
 
-Until these gaps are closed, keep trust-state persistence unimplemented and all issuance/activation gates closed.
-## 6. Locked lifecycle entry point added (not yet CI-verified)
+1. Publish and independently pin the policy schema, trust root, witness membership, and protocol test vectors.
+2. Implement a verifier that authenticates and freshness-checks policy evidence before it can produce a typed verified-policy result.
+3. Integrate that result into the locked node lifecycle and node-owned transaction boundary.
+4. Add restore, rollback, equivocation, concurrency, crash, and fail-closed tests.
+5. Independently review the implementation and operational recovery process.
+6. Separately approve any Genesis initialization and release; trust-policy acceptance is not launch authorization.
 
-A new opt-in `PersistentNodeState.open_locked(data_dir, database_path, ...)` entry point now acquires `DataDirectoryLock` before opening coordinated SQLite state, requires the database file to be directly inside the resolved data directory, retains the lock for the state object's lifetime, and releases it on `close()`. The lock exposes an `is_held` property. Focused tests were added for second-owner rejection, release/reopen, idempotent close, and database-path containment.
+The type boundary alone is not cryptographic authentication. Its constructor must be reachable only from the verified external-policy layer, whose trust root must itself be independently established.
 
-This is a bounded improvement, not a completed mandatory-lock guarantee: legacy constructors and `open_coordinated()` remain available for compatibility and tests without acquiring a process lock. Production integration must route every node startup through `open_locked` (or a later mandatory lifecycle facade), and the CLI/service entry points must be audited so they cannot bypass it. The new code and tests have not yet been validated by a completed CI run. The lock is advisory POSIX flock and does not prevent privileged tampering or full-backup rollback.
+## 5. Release boundary
 
-## 7. CLI startup migration
+The repository has useful local locking, SQLite coordination, trust-validation, and test primitives. They do not yet form an authenticated external trust lifecycle or production Genesis activation pipeline.
 
-The loopback-only local testnet CLI in `src/blackroot_node.py` now opens its database through `PersistentNodeState.open_locked(...)` instead of manually acquiring a separate lock and then calling the unlocked coordinated constructor. The node-state object therefore owns the lock lifetime, and its `close()` path releases it after runtime shutdown. The existing separate-process CLI test already checks that a second process using the same data directory is rejected. This remains a local testnet runner, not a production Mainnet launcher. Other direct constructors and `open_coordinated()` remain available and must be audited; CI must pass before relying on this migration.
+Keep the existing local-only network boundary in force. Do not create founder keys or outputs, initialize production issuance, solicit deposits, publish public endpoints, or claim Testnet/Mainnet readiness on the basis of these primitives or green CI. CI is regression evidence, not an independent security audit.
