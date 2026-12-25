@@ -83,6 +83,17 @@ class MultiPeerReorganizationSync:
             self.store.discard_block_bodies(tuple(header.hash for header in connect))
             raise
 
+    def body_source_was_rejected(self, block_hash: bytes, peer_id: object) -> bool:
+        """Return whether this peer's assigned body was rejected before completion.
+
+        The P2P service uses this distinction to retry malformed body responses
+        without retrying a body that passed framing/Merkle checks but failed
+        later consensus or UTXO activation.
+        """
+        if not isinstance(block_hash, bytes) or len(block_hash) != 32:
+            raise ValueError("block_hash must be exactly 32 bytes")
+        return peer_id in self._tried_peers.get(block_hash, set())
+
     def _available_peers(self, block_hash: bytes, peers: Mapping[object, object]) -> list[object]:
         connected = [peer_id for peer_id, peer in peers.items()
                      if getattr(peer, "connected", False)]
