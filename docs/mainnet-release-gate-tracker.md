@@ -41,6 +41,7 @@ No private key, trust root, witness endpoint, or production signing capability i
 
 - `docs/single-authority-key-architecture-proposal.md` defines the proposed key-role separation and custody requirements.
 - `docs/external-trust-startup-contract.md` defines the future fail-closed startup state machine and adversarial acceptance matrix. It is a contract only; the current runtime does not yet implement it.
+- `docs/external-trust-runtime-gap-audit.md` records a source-level review of the current Genesis authorization and local checkpoint modules, with dependency-ordered implementation blockers.
 
 ## Non-negotiable safety boundaries
 
