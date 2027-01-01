@@ -37,6 +37,11 @@ The project owner selected a **single accountable authority under the owner's co
 
 No private key, trust root, witness endpoint, or production signing capability is created by this documentation change.
 
+## Additional implementation contracts
+
+- `docs/single-authority-key-architecture-proposal.md` defines the proposed key-role separation and custody requirements.
+- `docs/external-trust-startup-contract.md` defines the future fail-closed startup state machine and adversarial acceptance matrix. It is a contract only; the current runtime does not yet implement it.
+
 ## Non-negotiable safety boundaries
 
 - Keep the current node loopback-only and local-only.
@@ -49,7 +54,7 @@ No private key, trust root, witness endpoint, or production signing capability i
 ## Execution order
 
 1. Review `docs/single-authority-key-architecture-proposal.md`; then complete and independently approve the detailed key architecture, custody, scope, rotation, revocation, and recovery policy.
-2. Specify and review canonical policy, freshness, challenge, and anti-rollback protocols.
+2. Review `docs/external-trust-startup-contract.md`; specify and review canonical policy, freshness, challenge, and anti-rollback protocols.
 3. Implement G02–G04 with fail-closed integration and adversarial tests.
 4. Complete G05–G09 and obtain independent reviews.
 5. Close G10; then request a separate public Testnet decision.
