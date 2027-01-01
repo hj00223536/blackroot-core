@@ -36,6 +36,19 @@ The composition tests use an RFC 8032 public test vector and verify manifest sub
 
 **Evidence boundary:** these tests exercise deterministic cryptographic composition using test-only keys and caller-provided pins. They do not test production key custody, authenticated pin distribution, witness quorum, external freshness, startup-path enforcement, or issuance activation. The test vector private key is public test material and must never be repurposed as an owner key.
 
+
+### `src/blackroot_node.py`, `src/blackroot_node_state.py`, and `src/blackroot_node_runtime.py`
+
+The current local CLI call path was traced statically:
+
+1. `run_node` opens `PersistentNodeState` with `require_authenticated_bootstrap=True`.
+2. The coordinated-state constructor calls `utxos.verify_integrity(require_authenticated_bootstrap=True)` and replays persisted monetary history when a tip exists.
+3. `BlackrootNodeRuntime` repeats the UTXO integrity check and confirms that the boolean flag was set on the state object.
+
+These checks are useful local integrity and lifecycle controls, but the inspected path does not call `verify_genesis_authorization_package`, load an independently provisioned owner root, verify a signed trust-policy bundle, obtain challenge-bound external freshness evidence, or construct a typed startup capability from those checks. The boolean option therefore must not be interpreted as authenticated external bootstrap. In coordinated mode, the source also deliberately rejects non-zero bootstrap issuance because authenticated Genesis bootstrap is not implemented.
+
+**Boundary clarification:** this finding does not mean the current loopback-only prototype should be made dependent on a nonexistent external trust service. It means local prototype readiness and future production trust readiness must be represented as different modes and different evidence. Do not weaken the current zero-bootstrap integrity checks, and do not advertise the current mode as production-authenticated.
+
 ## Required implementation work, in dependency order
 
 1. **Provisioning contract:** define how an owner-controlled offline root public key and its fingerprint are installed on a new node through a separately authenticated operator ceremony. Define host replacement, first boot, backup, and recovery.
