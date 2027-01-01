@@ -18,9 +18,9 @@
 
 | ID | Gate | Current state | Evidence required to close |
 |---|---|---|---|
-| G01 | External trust governance | BLOCKED — authority model and accountable custodians are not selected | Explicit owner decision; named independent roles; documented key custody, thresholds, rotation, revocation, emergency suspension, and recovery |
+| G01 | External trust governance | DIRECTION SELECTED — single accountable authority under the project owner's control; key custody, scope, rotation, revocation, recovery, and independent review remain open | Reviewed key architecture and custody/recovery policy; named independent reviewers; adversarial ceremony evidence |
 | G02 | Authenticated policy and trust-root provenance | NOT IMPLEMENTED | Independently authenticated trust root and canonical policy; verifier with cross-language signed-byte vectors |
-| G03 | Independent freshness and anti-rollback | NOT IMPLEMENTED | Fresh challenge-bound witness protocol, approved quorum, independent durable monotonic state, restore/rollback and equivocation evidence |
+| G03 | Independent freshness and anti-rollback | NOT IMPLEMENTED | Fresh challenge-bound freshness evidence and independent durable monotonic state; restore/rollback and equivocation evidence |
 | G04 | Mandatory startup integration | NOT IMPLEMENTED | Verified policy/freshness result enforced in every production startup path; fail-closed tests for bypasses and service outages |
 | G05 | Production Genesis package | NOT READY | Authenticated production manifest, independently pinned network identity, semantic package verification, reviewed one-time atomic initializer |
 | G06 | Monetary policy and allocation | NOT APPROVED | Final owner-approved supply, issuance, mining, founder allocation, and fee rules; independent replay and conservation tests |
@@ -31,14 +31,11 @@
 | G11 | Public Testnet authorization | NOT AUTHORIZED | All prerequisite public-network safety gates reviewed, deployment controls and abuse/incident response ready, explicit separate release approval |
 | G12 | Mainnet authorization | NOT AUTHORIZED | All applicable gates closed, final release candidate independently verified, explicit final owner authorization |
 
-## Required decision before trust implementation
+## Selected governance direction
 
-The owner must explicitly choose one governance direction:
+The project owner selected a **single accountable authority under the owner's control**. This is a governance preference, not a deployed trust authority or approval to sign policy updates. It concentrates compromise and availability risk, so the implementation must avoid an always-online all-powerful key and must define key separation, secure custody, revocation, rotation, recovery, and independent review.
 
-- **Single authority:** one accountable authority controls policy approval. This is simpler but creates a concentrated compromise and availability risk.
-- **Independent multi-party authority:** separate custodians approve policy changes under a documented threshold. This reduces single-party control but requires operationally independent custodians, quorum and recovery procedures.
-
-No authority, key, witness list, threshold, endpoint, or trust root may be invented or activated by implementation before this decision and its review.
+No private key, trust root, witness endpoint, or production signing capability is created by this documentation change.
 
 ## Non-negotiable safety boundaries
 
@@ -51,8 +48,8 @@ No authority, key, witness list, threshold, endpoint, or trust root may be inven
 
 ## Execution order
 
-1. Resolve G01 governance and independently review the decision.
-2. Specify and review canonical policy, witness, challenge, and recovery protocols.
+1. Complete and independently review the selected single-authority key architecture, custody, scope, rotation, revocation, and recovery policy.
+2. Specify and review canonical policy, freshness, challenge, and anti-rollback protocols.
 3. Implement G02–G04 with fail-closed integration and adversarial tests.
 4. Complete G05–G09 and obtain independent reviews.
 5. Close G10; then request a separate public Testnet decision.
