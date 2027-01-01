@@ -48,7 +48,7 @@ No private key, trust root, witness endpoint, or production signing capability i
 
 ## Execution order
 
-1. Complete and independently review the selected single-authority key architecture, custody, scope, rotation, revocation, and recovery policy.
+1. Review `docs/single-authority-key-architecture-proposal.md`; then complete and independently approve the detailed key architecture, custody, scope, rotation, revocation, and recovery policy.
 2. Specify and review canonical policy, freshness, challenge, and anti-rollback protocols.
 3. Implement G02–G04 with fail-closed integration and adversarial tests.
 4. Complete G05–G09 and obtain independent reviews.
